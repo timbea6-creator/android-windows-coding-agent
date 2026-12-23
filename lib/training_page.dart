@@ -271,6 +271,7 @@ class _TrainingPageState extends State<TrainingPage> {
     final chosenPath = await FilePicker.saveFile(
       dialogTitle: 'Save portable GGUF model',
       fileName: 'coding-agent-finetuned.gguf',
+      bytes: Uint8List(0),
     );
     if (chosenPath == null) return;
     final outputPath = chosenPath.toLowerCase().endsWith('.gguf')
