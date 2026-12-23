@@ -164,7 +164,6 @@ class _TrainingPageState extends State<TrainingPage> {
       final result = await FilePicker.pickFiles(
         type: FileType.custom,
         allowedExtensions: ['txt', 'md', 'json', 'jsonl'],
-        allowMultiple: true,
         dialogTitle: 'Import coding references or AI training exports',
       );
       if (result.isEmpty) return;
@@ -185,7 +184,7 @@ class _TrainingPageState extends State<TrainingPage> {
             '"${picked.name}" exceeds the 2 MiB per-file import limit.',
           );
         }
-        totalBytes += size;
+        totalBytes += size.toInt();
         if (totalBytes > 16 * 1024 * 1024) {
           throw const FormatException(
             'The selected files exceed the 16 MiB total import limit.',
