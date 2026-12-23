@@ -268,12 +268,13 @@ class _TrainingPageState extends State<TrainingPage> {
       _showError('Choose the base model, trained adapter, and llama.cpp folder.');
       return;
     }
-    final chosenPath = await FilePicker.saveFile(
+    final chosenUri = await FilePicker.saveFile(
       dialogTitle: 'Save portable GGUF model',
       fileName: 'coding-agent-finetuned.gguf',
       bytes: Uint8List(0),
     );
-    if (chosenPath == null) return;
+    if (chosenUri == null) return;
+    final chosenPath = chosenUri.toFilePath();
     final outputPath = chosenPath.toLowerCase().endsWith('.gguf')
         ? chosenPath
         : '$chosenPath.gguf';
