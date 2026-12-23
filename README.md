@@ -27,21 +27,34 @@ buttons download only the selected platform installer.
 - Sends the selected workspace files and your prompt to the configured model
   endpoint. Do not select files you do not want to share with that provider.
 - Stores the endpoint, model name, and API key using platform secure storage.
-- Selects OpenAI, Anthropic, DeepSeek, or a custom OpenAI-compatible provider in
-  **Model settings**. Enter the model ID and API key for the selected provider.
-- **AI chat** lets you hold a conversation with the configured primary AI or
-  second OpenAI-compatible AI. Edit the lesson text and explicitly save it to
-  memory; saved lessons can inform coding requests when memory is enabled.
-  Saving a lesson is retrieval memory, not model-weight training.
+- **Connections** provides ten named model/inference slots, each with its own
+  API protocol, endpoint, model ID, and secure API key. OpenAI-compatible hosted
+  providers and local inference servers can use the same endpoint protocol;
+  Anthropic uses its Messages API. AI chat can switch among configured slots,
+  and a separately selected slot can review coding drafts as a collaborating
+  agent.
+- **AI chat** lets you hold a conversation with any configured slot. Edit the
+  lesson text and explicitly save it to memory; saved lessons can inform coding
+  requests when memory is enabled. Chat history stays in the current app session
+  and is isolated by connection slot. Saving a lesson is retrieval memory, not
+  model-weight training.
 - To use an LLM you are building, select **Custom OpenAI-compatible** in Model
-  settings and enter its chat-completions endpoint and model ID. An API key is
+  Connections and enter its chat-completions endpoint and model ID. An API key is
   optional for Custom/local endpoints. Use AI chat to converse with it; to have
   the agent edit the LLM project, open that project's source as the coding
   workspace and review/approve each proposed change.
-- **Model settings** links directly to the [OpenAI API key page](https://platform.openai.com/api-keys)
-  and [DeepSeek API key page](https://platform.deepseek.com/api_keys).
+- Get provider keys from the [OpenAI API key page](https://platform.openai.com/api-keys)
+  or [DeepSeek API key page](https://platform.deepseek.com/api_keys), then add
+  them to the matching Connection slot.
 - On Windows, runs a manually entered PowerShell command in the workspace only
   after a confirmation dialog. Commands run with your Windows account.
+- The **Run** action executes only a source file you choose from the selected
+  Windows workspace, using Python, Node.js, Dart, or Java installed on PATH.
+  Every run requires your confirmation and executes with your Windows account;
+  this is not a security sandbox, so only run code you trust. The AI and
+  collaborating agents cannot start it. On Android, **Open with app** shares
+  only the selected source file through the Android app chooser; the other app
+  is responsible for interpreting or running it.
 
 The agent never runs model-generated commands. Review each proposed file change
 before applying it.
@@ -63,15 +76,17 @@ build and install the approved source changes separately.
 ## Memory, research, and local fine-tuning
 
 - Coding prompts and responses, approved edits, and research summaries are saved
-  in the app's private support folder until you select a memory folder. Saved
-  memory is only sent to a model when enabled; saved data is not encrypted by
-  the app.
+  in the app's private support `memory` folder unless you select another memory
+  folder. Saved memory is only sent to a model when enabled; saved data is not
+  encrypted by the app.
 - The Memory page can export the complete memory as JSON to a folder you choose
   and import that JSON on another install. Import merges records and skips IDs
   already present.
 - Choose a main folder on the Memory page to use it as the primary memory
   location. Existing private memory is copied there when first moved. Create
   nested subfolders and switch between them; each folder has its own memory file.
+  If you do not choose a folder, the app creates a private `memory` folder inside
+  its application-support directory on first launch.
 - In **Memory**, import coding files or notes from another AI to draft reusable
   lessons. Review and edit each proposal before accepting it. Only accepted
   lessons, explicitly imported examples, and approved code edits are included
@@ -93,7 +108,9 @@ build and install the approved source changes separately.
 - On Windows, select approved coding examples and a local Hugging Face model to
   train a LoRA adapter. Training and inference run locally; a GPU is recommended.
   Android can review examples and export a JSONL dataset, but cannot train or run
-  the local model.
+  the local model. Fine-tuning is limited to supported local Hugging Face
+  architectures; hosted third-party models cannot have their weights trained
+  through these API connections.
 
 To enable Windows training and local inference, install Python and the optional
 dependencies from a PowerShell terminal:
@@ -119,8 +136,9 @@ network access disabled; training examples and model files are not uploaded.
   and API key into that agent's provider settings. The endpoint supports
   OpenAI-compatible model listing and streaming or non-streaming chat
   completions. It binds to loopback only; other devices cannot connect to it.
-- **Agent collaboration:** configure a second OpenAI-compatible endpoint in
-  **Model settings**. For each coding task, the first agent drafts a result and
+- **Agent collaboration:** configure another OpenAI-compatible or Anthropic
+  endpoint in **Connections** and choose its slot as the collaborating agent. For each
+  coding task, the first agent drafts a result and
   the second reviews/refines it. Both endpoints receive the task and selected
   workspace files; review and approve the final proposed changes as usual.
 
@@ -138,9 +156,9 @@ Run on Windows with `flutter run -d windows`, or build an Android APK with
 `flutter build apk`. Android development also requires the Android SDK and a
 configured device/emulator.
 
-Open **Model settings** in the app, choose a provider, then enter its model ID
-and API key before sending a coding task. Claude uses Anthropic's native API;
-GPT and DeepSeek use OpenAI-compatible chat completions.
+Open **Connections** in the app, configure a slot with its endpoint, model ID,
+and API key, then select that slot as the active coding connection. Claude uses
+Anthropic's native API; OpenAI-compatible providers use chat completions.
 
 ## Downloadable installers
 

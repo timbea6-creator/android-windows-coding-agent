@@ -4,13 +4,16 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import 'ai_conversation_page.dart';
+import 'ai_connection.dart';
 import 'agent_client.dart';
+import 'code_execution_service.dart';
+import 'connections_page.dart';
 import 'learning_store.dart';
 import 'local_model_runtime.dart';
 import 'memory_page.dart';
@@ -44,6 +47,9 @@ class AgentHomePage extends StatefulWidget {
 }
 
 class _AgentHomePageState extends State<AgentHomePage> {
+  static const _runtimeHandoff = MethodChannel(
+    'local_coding_agent/runtime_handoff',
+  );
   static const _maxFileBytes = 64 * 1024;
   static const _maxWorkspaceFiles = 50;
   static const _ignoredDirectories = {
@@ -72,6 +78,7 @@ class _AgentHomePageState extends State<AgentHomePage> {
     '.kt',
     '.kts',
     '.md',
+    '.mjs',
     '.properties',
     '.py',
     '.rb',
@@ -90,6 +97,8 @@ class _AgentHomePageState extends State<AgentHomePage> {
 
   final _storage = FlutterSecureStorage();
   final _agent = AgentClient();
+  final _connectionStore = AiConnectionStore();
+  final _codeExecution = CodeExecutionService();
   final _learningStore = LearningStore();
   final _localRuntime = LocalModelRuntime();
   final _promptController = TextEditingController();
@@ -104,10 +113,13 @@ class _AgentHomePageState extends State<AgentHomePage> {
   String _reviewEndpoint = '';
   String _reviewModel = '';
   String _reviewApiKey = '';
+  ModelProvider _reviewProvider = ModelProvider.custom;
   ModelProvider _provider = ModelProvider.openAI;
   String? _workspaceRoot;
   String? _error;
   String? _commandOutput;
+  String? _executionOutput;
+  String? _executionPath;
   bool _useSavedMemory = false;
   bool _useCollaborator = false;
   bool _useLocalModel = false;
@@ -115,6 +127,7 @@ class _AgentHomePageState extends State<AgentHomePage> {
   String _memorySubfolder = '';
   bool _memoryLocationMigrated = false;
   bool _hasWorkspace = false;
+  bool _settingsLoaded = false;
   int _selectedPage = 3;
   bool _busy = false;
 
@@ -156,32 +169,69 @@ class _AgentHomePageState extends State<AgentHomePage> {
         _storage.read(key: '${provider.storageKey}_api_key'),
       ]);
       if (!mounted) return;
-      final memoryRoot = values[9];
+      final primaryProfile = AiConnectionProfile(
+        slot: 1,
+        name: provider.displayName,
+        provider: provider,
+        endpoint:
+            providerValues[0] ?? values[0] ?? provider.defaultEndpoint,
+        model: providerValues[1] ?? values[1] ?? provider.defaultModel,
+        apiKey: providerValues[2] ?? values[2] ?? '',
+      );
+      final reviewEndpoint = values[5] ?? '';
+      final reviewProfile = reviewEndpoint.isEmpty
+          ? null
+          : AiConnectionProfile(
+              slot: 2,
+              name: 'Collaborating agent',
+              provider: ModelProvider.custom,
+              endpoint: reviewEndpoint,
+              model: values[6] ?? '',
+              apiKey: values[7] ?? '',
+            );
+      await _connectionStore.load(
+        primary: primaryProfile,
+        agent: reviewProfile,
+        legacyCollaborationEnabled: values[8] == 'true',
+      );
+      final activeProfile = _connectionStore.activeProfile;
+      final agentProfile = _connectionStore.agentProfile;
+      final configuredMemoryRoot = values[9];
+      final memoryRoot = configuredMemoryRoot == null ||
+              configuredMemoryRoot.isEmpty
+          ? '${(await getApplicationSupportDirectory()).path}'
+                '${Platform.pathSeparator}memory'
+          : configuredMemoryRoot;
       final memorySubfolder = values[10] ?? '';
-      if (memoryRoot != null && memoryRoot.isNotEmpty) {
-        await _learningStore.setMemoryLocation(
-          rootPath: memoryRoot,
-          subfolder: memorySubfolder,
-          copyCurrentMemory: values[11] != 'true',
-        );
-        _memoryLocationMigrated = true;
-        if (values[11] != 'true') {
-          await _storage.write(key: 'memory_location_migrated', value: 'true');
-        }
+      await _learningStore.setMemoryLocation(
+        rootPath: memoryRoot,
+        subfolder: memorySubfolder,
+        copyCurrentMemory: values[11] != 'true',
+      );
+      _memoryLocationMigrated = true;
+      if (configuredMemoryRoot == null ||
+          configuredMemoryRoot.isEmpty ||
+          values[11] != 'true') {
+        await Future.wait([
+          _storage.write(key: 'memory_root', value: memoryRoot),
+          _storage.write(key: 'memory_subfolder', value: memorySubfolder),
+          _storage.write(key: 'memory_location_migrated', value: 'true'),
+        ]);
       }
       setState(() {
-        _endpoint =
-            providerValues[0] ?? values[0] ?? provider.defaultEndpoint;
-        _model = providerValues[1] ?? values[1] ?? provider.defaultModel;
-        _apiKey = providerValues[2] ?? values[2] ?? '';
+        _endpoint = activeProfile.endpoint;
+        _model = activeProfile.model;
+        _apiKey = activeProfile.apiKey;
         _useSavedMemory = values[3] == 'true';
-        _provider = provider;
-        _reviewEndpoint = values[5] ?? '';
-        _reviewModel = values[6] ?? '';
-        _reviewApiKey = values[7] ?? '';
-        _useCollaborator = values[8] == 'true';
+        _provider = activeProfile.provider;
+        _reviewEndpoint = agentProfile?.endpoint ?? '';
+        _reviewModel = agentProfile?.model ?? '';
+        _reviewApiKey = agentProfile?.apiKey ?? '';
+        _reviewProvider = agentProfile?.provider ?? ModelProvider.custom;
+        _useCollaborator = _connectionStore.collaborationEnabled;
         _memoryRoot = memoryRoot;
         _memorySubfolder = memorySubfolder;
+        _settingsLoaded = true;
       });
       try {
         await _restorePendingAndroidChanges();
@@ -231,270 +281,29 @@ class _AgentHomePageState extends State<AgentHomePage> {
   }
 
   Future<void> _configure() async {
-    var dialogProvider = _provider;
-    final endpointController = TextEditingController(text: _endpoint);
-    final modelController = TextEditingController(text: _model);
-    final keyController = TextEditingController(text: _apiKey);
-    final reviewEndpointController = TextEditingController(
-      text: _reviewEndpoint,
-    );
-    final reviewModelController = TextEditingController(text: _reviewModel);
-    final reviewKeyController = TextEditingController(text: _reviewApiKey);
-    var enableCollaborator = _useCollaborator;
-    final saved = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Model settings'),
-        content: StatefulBuilder(
-          builder: (context, setDialogState) => SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                DropdownButtonFormField<ModelProvider>(
-                  key: ValueKey(dialogProvider),
-                  initialValue: dialogProvider,
-                  decoration: const InputDecoration(labelText: 'Provider'),
-                  items: [
-                    for (final provider in ModelProvider.values)
-                      DropdownMenuItem(
-                        value: provider,
-                        child: Text(provider.displayName),
-                      ),
-                  ],
-                  onChanged: (provider) async {
-                    if (provider == null) return;
-                    setDialogState(() {
-                      dialogProvider = provider;
-                      endpointController.text = provider.defaultEndpoint;
-                      modelController.text = provider.defaultModel;
-                      keyController.clear();
-                    });
-                    try {
-                      final values = await Future.wait([
-                        _storage.read(
-                          key: '${provider.storageKey}_endpoint',
-                        ),
-                        _storage.read(key: '${provider.storageKey}_model'),
-                        _storage.read(
-                          key: '${provider.storageKey}_api_key',
-                        ),
-                      ]);
-                      if (!context.mounted || dialogProvider != provider) {
-                        return;
-                      }
-                      final isCurrentProvider = provider == _provider;
-                      setDialogState(() {
-                        endpointController.text =
-                            values[0] ??
-                            (isCurrentProvider
-                                ? _endpoint
-                                : provider.defaultEndpoint);
-                        modelController.text =
-                            values[1] ??
-                            (isCurrentProvider ? _model : provider.defaultModel);
-                        keyController.text =
-                            values[2] ?? (isCurrentProvider ? _apiKey : '');
-                      });
-                    } catch (error) {
-                      if (context.mounted && dialogProvider == provider) {
-                        _showError(
-                          'Could not load saved ${provider.displayName} settings: $error',
-                        );
-                      }
-                    }
-                  },
-                ),
-                TextField(
-                  controller: endpointController,
-                  decoration: InputDecoration(
-                    labelText: 'API endpoint',
-                    hintText: dialogProvider.defaultEndpoint.isEmpty
-                        ? 'https://your-provider.example/v1'
-                        : dialogProvider.defaultEndpoint,
-                  ),
-                  keyboardType: TextInputType.url,
-                ),
-                TextField(
-                  controller: modelController,
-                  decoration: InputDecoration(
-                    labelText: 'Model ID',
-                    hintText: dialogProvider.defaultModel,
-                  ),
-                ),
-                TextField(
-                  controller: keyController,
-                  decoration: InputDecoration(
-                    labelText: '${dialogProvider.displayName} API key',
-                  ),
-                  obscureText: true,
-                  autocorrect: false,
-                ),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: Wrap(
-                    spacing: 8,
-                    children: [
-                      TextButton.icon(
-                        onPressed: () => _openProviderAccess(
-                          'https://platform.openai.com/api-keys',
-                        ),
-                        icon: const Icon(Icons.open_in_new),
-                        label: const Text('Get GPT / OpenAI API key'),
-                      ),
-                      TextButton.icon(
-                        onPressed: () => _openProviderAccess(
-                          'https://platform.deepseek.com/api_keys',
-                        ),
-                        icon: const Icon(Icons.open_in_new),
-                        label: const Text('Get DeepSeek API key'),
-                      ),
-                    ],
-                  ),
-                ),
-                const Divider(height: 28),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Collaborate with a second agent'),
-                  subtitle: const Text(
-                    'A second OpenAI-compatible agent reviews and refines each coding result.',
-                  ),
-                  value: enableCollaborator,
-                  onChanged: (enabled) => setDialogState(
-                    () => enableCollaborator = enabled,
-                  ),
-                ),
-                if (enableCollaborator) ...[
-                  TextField(
-                    controller: reviewEndpointController,
-                    decoration: const InputDecoration(
-                      labelText: 'Second agent API endpoint',
-                      hintText: 'https://agent.example/v1',
-                    ),
-                    keyboardType: TextInputType.url,
-                  ),
-                  TextField(
-                    controller: reviewModelController,
-                    decoration: const InputDecoration(
-                      labelText: 'Second agent model ID',
-                    ),
-                  ),
-                  TextField(
-                    controller: reviewKeyController,
-                    decoration: const InputDecoration(
-                      labelText:
-                          'Second agent API key (optional for local servers)',
-                    ),
-                    obscureText: true,
-                    autocorrect: false,
-                  ),
-                  const Text(
-                    'The task, selected files, and first agent draft are sent to both agents.',
-                  ),
-                ],
-                const SizedBox(height: 8),
-                const Text(
-                  'Choose a source workspace to edit. Proposed changes are '
-                  'previewed and only written after you approve them.',
-                ),
-              ],
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Save'),
-          ),
-        ],
-      ),
-    );
-
-    if (saved == true) {
-      try {
-        final endpoint = endpointController.text.trim();
-        final model = modelController.text.trim();
-        final key = keyController.text.trim();
-        if (endpoint.isEmpty ||
-            model.isEmpty ||
-            (key.isEmpty && dialogProvider != ModelProvider.custom)) {
-          throw const FormatException(
-            'Endpoint and model are required. Providers other than Custom also require an API key.',
-          );
-        }
-        final reviewEndpoint = reviewEndpointController.text.trim();
-        final reviewModel = reviewModelController.text.trim();
-        if (enableCollaborator &&
-            (reviewEndpoint.isEmpty || reviewModel.isEmpty)) {
-          throw const FormatException(
-            'Enter the second agent endpoint and model ID, or turn off collaboration.',
-          );
-        }
-        await Future.wait([
-          _storage.write(key: 'endpoint', value: endpoint),
-          _storage.write(key: 'model', value: model),
-          _storage.write(key: 'api_key', value: key),
-          _storage.write(key: 'provider', value: dialogProvider.storageKey),
-          _storage.write(
-            key: '${dialogProvider.storageKey}_endpoint',
-            value: endpoint,
-          ),
-          _storage.write(
-            key: '${dialogProvider.storageKey}_model',
-            value: model,
-          ),
-          _storage.write(
-            key: '${dialogProvider.storageKey}_api_key',
-            value: key,
-          ),
-          _storage.write(key: 'review_endpoint', value: reviewEndpoint),
-          _storage.write(key: 'review_model', value: reviewModel),
-          _storage.write(
-            key: 'review_api_key',
-            value: reviewKeyController.text.trim(),
-          ),
-          _storage.write(
-            key: 'use_collaborator',
-            value: enableCollaborator.toString(),
-          ),
-        ]);
-        if (!mounted) return;
-        setState(() {
-          _endpoint = endpoint;
-          _model = model;
-          _apiKey = key;
-          _provider = dialogProvider;
-          _reviewEndpoint = reviewEndpoint;
-          _reviewModel = reviewModel;
-          _reviewApiKey = reviewKeyController.text.trim();
-          _useCollaborator = enableCollaborator;
-          _error = null;
-        });
-      } catch (error) {
-        _showError('Could not save model settings: $error');
-      }
-    }
-    endpointController.dispose();
-    modelController.dispose();
-    keyController.dispose();
-    reviewEndpointController.dispose();
-    reviewModelController.dispose();
-    reviewKeyController.dispose();
+    if (mounted) setState(() => _selectedPage = 5);
   }
 
-  Future<void> _openProviderAccess(String url) async {
-    try {
-      final opened = await launchUrl(
-        Uri.parse(url),
-        mode: LaunchMode.externalApplication,
-      );
-      if (!opened) throw StateError('The link could not be opened.');
-    } catch (error) {
-      _showError('Could not open provider access link: $error');
-    }
+  Future<void> _activateConnection(int slot) async {
+    await _connectionStore.selectActiveSlot(slot);
+    _refreshConnectionState();
+  }
+
+  void _refreshConnectionState() {
+    final activeProfile = _connectionStore.activeProfile;
+    final agentProfile = _connectionStore.agentProfile;
+    if (!mounted) return;
+    setState(() {
+      _endpoint = activeProfile.endpoint;
+      _model = activeProfile.model;
+      _apiKey = activeProfile.apiKey;
+      _provider = activeProfile.provider;
+      _reviewEndpoint = agentProfile?.endpoint ?? '';
+      _reviewModel = agentProfile?.model ?? '';
+      _reviewApiKey = agentProfile?.apiKey ?? '';
+      _reviewProvider = agentProfile?.provider ?? ModelProvider.custom;
+      _useCollaborator = _connectionStore.collaborationEnabled;
+    });
   }
 
   Future<void> _chooseWorkspace() async {
@@ -518,6 +327,7 @@ class _AgentHomePageState extends State<AgentHomePage> {
         setState(() {
           _workspaceRoot = root;
           _hasWorkspace = true;
+          _executionPath = _firstRunnableFile(files.keys);
           _workspaceFiles
             ..clear()
             ..addAll(files);
@@ -548,6 +358,7 @@ class _AgentHomePageState extends State<AgentHomePage> {
         setState(() {
           _workspaceRoot = null;
           _hasWorkspace = true;
+          _executionPath = _firstRunnableFile(files.keys);
           _workspaceFiles
             ..clear()
             ..addAll(files);
@@ -643,6 +454,7 @@ class _AgentHomePageState extends State<AgentHomePage> {
             endpoint: _reviewEndpoint,
             model: _reviewModel,
             apiKey: _reviewApiKey,
+            provider: _reviewProvider,
             task: task,
             files: Map.unmodifiable(_workspaceFiles),
             draft: reply,
@@ -848,6 +660,137 @@ class _AgentHomePageState extends State<AgentHomePage> {
     }
   }
 
+  List<String> get _runnableFiles =>
+      _workspaceFiles.keys.where(CodeExecutionService.supports).toList();
+
+  String? get _selectedExecutionPath {
+    final files = _runnableFiles;
+    if (files.contains(_executionPath)) return _executionPath;
+    return files.isEmpty ? null : files.first;
+  }
+
+  Future<void> _runSelectedCode() async {
+    final root = _workspaceRoot;
+    final path = _selectedExecutionPath;
+    if (root == null || path == null) {
+      _showError('Choose a supported source file from the Windows workspace.');
+      return;
+    }
+    final approved = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Run this source file?'),
+        content: SelectableText(
+          'This runs "$path" with your Windows account and the permissions of '
+          'your user. It is not sandboxed. Only run code you trust. Neither this '
+          'AI agent nor a collaborating agent can start it.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Run file'),
+          ),
+        ],
+      ),
+    );
+    if (approved != true) return;
+
+    setState(() {
+      _busy = true;
+      _error = null;
+      _executionOutput = null;
+    });
+    try {
+      final result = await _codeExecution.run(
+        workspace: root,
+        relativePath: path,
+      );
+      if (!mounted) return;
+      setState(() {
+        _executionOutput =
+            '${result.timedOut ? 'Timed out after two minutes.\n' : ''}'
+            'Exit code: ${result.exitCode}\n\n'
+            'STDOUT:\n${result.stdout}\n\nSTDERR:\n${result.stderr}';
+      });
+    } catch (error) {
+      _showError('Could not run the selected source file: $error');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _handoffAndroidCode() async {
+    final path = _selectedExecutionPath;
+    if (path == null || !Platform.isAndroid) {
+      _showError('Choose a supported source file to hand off.');
+      return;
+    }
+    final approved = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Share this file with another app?'),
+        content: Text(
+          'Android will show its app chooser for "$path". The app you choose '
+          'receives only this file. The coding agent does not execute it.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Choose app'),
+          ),
+        ],
+      ),
+    );
+    if (approved != true) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final directory = await getTemporaryDirectory();
+      final fileName = path.split(RegExp(r'[/\\]')).last;
+      final sharedFile = File(
+        '${directory.path}${Platform.pathSeparator}$fileName',
+      );
+      await sharedFile.writeAsString(_workspaceFiles[path]!, flush: true);
+      await _runtimeHandoff.invokeMethod<bool>(
+        'handoffCodeFile',
+        {
+          'path': sharedFile.path,
+          'mimeType': _mimeType(path),
+        },
+      );
+    } on PlatformException catch (error) {
+      _showError('Could not open the Android app chooser: ${error.message}');
+    } catch (error) {
+      _showError('Could not hand off the selected file: $error');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  static String _mimeType(String path) => switch (_extension(path)) {
+    '.py' => 'text/x-python',
+    '.js' || '.mjs' => 'text/javascript',
+    '.java' => 'text/x-java-source',
+    _ => 'text/plain',
+  };
+
+  static String? _firstRunnableFile(Iterable<String> files) {
+    for (final file in files) {
+      if (CodeExecutionService.supports(file)) return file;
+    }
+    return null;
+  }
+
   Future<void> _restorePendingAndroidChanges() async {
     if (!Platform.isAndroid) return;
     final file = await _pendingAndroidChangesFile();
@@ -1050,6 +993,7 @@ class _AgentHomePageState extends State<AgentHomePage> {
       'On-demand research',
       'Coding agent',
       'AI conversations',
+      'AI connections',
     ];
     return Scaffold(
       appBar: AppBar(
@@ -1057,7 +1001,7 @@ class _AgentHomePageState extends State<AgentHomePage> {
         actions: [
           if (_selectedPage == 3 || _selectedPage == 4)
             IconButton(
-              tooltip: 'Model settings',
+              tooltip: 'AI connections',
               onPressed: _busy ? null : _configure,
               icon: const Icon(Icons.settings),
             ),
@@ -1088,13 +1032,26 @@ class _AgentHomePageState extends State<AgentHomePage> {
           AiConversationPage(
             client: _agent,
             store: _learningStore,
-            primaryEndpoint: _endpoint,
-            primaryModel: _model,
-            primaryApiKey: _apiKey,
-            primaryProvider: _provider,
-            secondaryEndpoint: _reviewEndpoint,
-            secondaryModel: _reviewModel,
-            secondaryApiKey: _reviewApiKey,
+            connections: [
+              ..._connectionStore.profiles.where(
+                (profile) => profile.isConfigured,
+              ),
+              if (_localRuntime.isRunning)
+                AiConnectionProfile(
+                  slot: 0,
+                  name: 'Local inference',
+                  provider: ModelProvider.custom,
+                  endpoint: _localRuntime.endpoint!,
+                  model: 'local-finetuned',
+                  apiKey: _localRuntime.token!,
+                ),
+            ],
+          ),
+          ConnectionsPage(
+            key: ValueKey(_settingsLoaded),
+            store: _connectionStore,
+            onActivate: _activateConnection,
+            onAgentSettingsSaved: _refreshConnectionState,
           ),
         ],
       ),
@@ -1127,6 +1084,10 @@ class _AgentHomePageState extends State<AgentHomePage> {
             icon: Icon(Icons.forum_outlined),
             label: 'AI chat',
           ),
+          NavigationDestination(
+            icon: Icon(Icons.hub_outlined),
+            label: 'Connections',
+          ),
         ],
       ),
     );
@@ -1135,6 +1096,7 @@ class _AgentHomePageState extends State<AgentHomePage> {
   Widget _buildCodingPage() {
     final isWindows = Platform.isWindows;
     final localReady = _localRuntime.isRunning;
+    final runnableFiles = _runnableFiles;
     return SafeArea(
       child: Padding(
           padding: const EdgeInsets.all(16),
@@ -1204,6 +1166,58 @@ class _AgentHomePageState extends State<AgentHomePage> {
                     ? (enabled) => setState(() => _useLocalModel = enabled)
                     : null,
               ),
+              if (runnableFiles.isNotEmpty)
+                Row(
+                  children: [
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        key: ValueKey(_selectedExecutionPath),
+                        initialValue: _selectedExecutionPath,
+                        decoration: const InputDecoration(
+                          labelText: 'User-selected code file',
+                        ),
+                        items: [
+                          for (final path in runnableFiles)
+                            DropdownMenuItem(
+                              value: path,
+                              child: Text(
+                                path,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                        ],
+                        onChanged: _busy
+                            ? null
+                            : (path) => setState(() => _executionPath = path),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton.icon(
+                      onPressed: _busy
+                          ? null
+                          : isWindows
+                          ? _runSelectedCode
+                          : _handoffAndroidCode,
+                      icon: Icon(
+                        isWindows ? Icons.play_arrow : Icons.open_in_new,
+                      ),
+                      label: Text(isWindows ? 'Run' : 'Open with app'),
+                    ),
+                  ],
+                ),
+              if (isWindows)
+                Text(
+                  'Supported files: Python, JavaScript/Node, Dart, and Java. '
+                  'Runs as your Windows user after confirmation; this is not a sandbox.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                )
+              else
+                Text(
+                  'Android does not execute code in this app. Open with app hands '
+                  'the selected file to an app you choose.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
               Expanded(
                 child: _messages.isEmpty
                     ? const Center(
@@ -1234,6 +1248,18 @@ class _AgentHomePageState extends State<AgentHomePage> {
                     padding: const EdgeInsets.all(12),
                     child: SelectableText(
                       _commandOutput!.isEmpty ? '(no output)' : _commandOutput!,
+                      style: const TextStyle(fontFamily: 'monospace'),
+                    ),
+                  ),
+                ),
+              if (_executionOutput != null)
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: SelectableText(
+                      _executionOutput!.trim().isEmpty
+                          ? '(no output)'
+                          : _executionOutput!,
                       style: const TextStyle(fontFamily: 'monospace'),
                     ),
                   ),

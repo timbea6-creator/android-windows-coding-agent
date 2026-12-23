@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'ai_connection.dart';
 import 'agent_client.dart';
 import 'learning_store.dart';
 
@@ -7,25 +8,13 @@ class AiConversationPage extends StatefulWidget {
   const AiConversationPage({
     required this.client,
     required this.store,
-    required this.primaryEndpoint,
-    required this.primaryModel,
-    required this.primaryApiKey,
-    required this.primaryProvider,
-    required this.secondaryEndpoint,
-    required this.secondaryModel,
-    required this.secondaryApiKey,
+    required this.connections,
     super.key,
   });
 
   final AgentClient client;
   final LearningStore store;
-  final String primaryEndpoint;
-  final String primaryModel;
-  final String primaryApiKey;
-  final ModelProvider primaryProvider;
-  final String secondaryEndpoint;
-  final String secondaryModel;
-  final String secondaryApiKey;
+  final List<AiConnectionProfile> connections;
 
   @override
   State<AiConversationPage> createState() => _AiConversationPageState();
@@ -34,8 +23,9 @@ class AiConversationPage extends StatefulWidget {
 class _AiConversationPageState extends State<AiConversationPage> {
   final _messageController = TextEditingController();
   final _lessonController = TextEditingController();
-  final _turns = <({String role, String content, String agent})>[];
-  bool _usingSecondary = false;
+  final _turnsBySlot =
+      <int, List<({String role, String content, String agent})>>{};
+  int? _selectedSlot;
   bool _sending = false;
   bool _savingLesson = false;
   String? _error;
@@ -47,54 +37,86 @@ class _AiConversationPageState extends State<AiConversationPage> {
     super.dispose();
   }
 
-  bool get _hasSecondary =>
-      widget.secondaryEndpoint.trim().isNotEmpty &&
-      widget.secondaryModel.trim().isNotEmpty;
+  List<AiConnectionProfile> get _configuredConnections =>
+      widget.connections.where((connection) => connection.isConfigured).toList();
+
+  AiConnectionProfile? get _selectedConnection {
+    final connections = _configuredConnections;
+    if (connections.isEmpty) return null;
+    return connections.firstWhere(
+      (connection) => connection.slot == _selectedSlot,
+      orElse: () => connections.first,
+    );
+  }
+
+  List<({String role, String content, String agent})> get _turns {
+    final slot = _selectedConnection?.slot;
+    return slot == null ? const [] : _turnsBySlot[slot] ?? const [];
+  }
+
+  @override
+  void didUpdateWidget(covariant AiConversationPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    for (final oldConnection in oldWidget.connections) {
+      AiConnectionProfile? updated;
+      for (final connection in widget.connections) {
+        if (connection.slot == oldConnection.slot) updated = connection;
+      }
+      if (updated == null ||
+          updated.provider != oldConnection.provider ||
+          updated.endpoint != oldConnection.endpoint ||
+          updated.model != oldConnection.model ||
+          updated.apiKey != oldConnection.apiKey) {
+        _turnsBySlot.remove(oldConnection.slot);
+      }
+    }
+    if (!_configuredConnections.any(
+      (connection) => connection.slot == _selectedSlot,
+    )) {
+      final connections = _configuredConnections;
+      _selectedSlot = connections.isEmpty ? null : connections.first.slot;
+      _loadLessonForSelectedSlot();
+    }
+  }
+
+  void _loadLessonForSelectedSlot() {
+    final assistantTurns = _turns
+        .where((turn) => turn.role == 'assistant')
+        .toList();
+    _lessonController.text =
+        assistantTurns.isEmpty ? '' : assistantTurns.last.content;
+  }
 
   Future<void> _send() async {
     final prompt = _messageController.text.trim();
     if (prompt.isEmpty || _sending) return;
-    if (_usingSecondary && !_hasSecondary) {
-      _showError('Configure a second AI in Model settings first.');
+    final connection = _selectedConnection;
+    if (connection == null) {
+      _showError('Configure at least one connection in Connections first.');
       return;
     }
 
-    final endpoint = _usingSecondary
-        ? widget.secondaryEndpoint
-        : widget.primaryEndpoint;
-    final model = _usingSecondary ? widget.secondaryModel : widget.primaryModel;
-    final apiKey = _usingSecondary
-        ? widget.secondaryApiKey
-        : widget.primaryApiKey;
-    final provider = _usingSecondary
-        ? ModelProvider.custom
-        : widget.primaryProvider;
-    final agentName = _usingSecondary
-        ? 'Second AI ($model)'
-        : '${provider.displayName} ($model)';
-    if (endpoint.trim().isEmpty || model.trim().isEmpty) {
-      _showError('Configure an endpoint and model in Model settings first.');
-      return;
-    }
+    final agentName = '${connection.name} · ${connection.model}';
 
-    final firstHistoryIndex = _turns.length > 20 ? _turns.length - 20 : 0;
-    final previousMessages = _turns
+    final turns = _turnsBySlot.putIfAbsent(connection.slot, () => []);
+    final firstHistoryIndex = turns.length > 20 ? turns.length - 20 : 0;
+    final previousMessages = turns
         .skip(firstHistoryIndex)
         .map((turn) => {'role': turn.role, 'content': turn.content})
         .toList();
     setState(() {
       _sending = true;
       _error = null;
-      _turns.add((role: 'user', content: prompt, agent: agentName));
+      turns.add((role: 'user', content: prompt, agent: agentName));
       _messageController.clear();
     });
 
     try {
       final response = await widget.client.converse(
-        endpoint: endpoint,
-        model: model,
-        apiKey: apiKey,
-        provider: provider,
+        endpoint: connection.endpoint,
+        model: connection.model,
+        apiKey: connection.apiKey,
+        provider: connection.provider,
         messages: [
           ...previousMessages,
           {'role': 'user', 'content': prompt},
@@ -102,13 +124,13 @@ class _AiConversationPageState extends State<AiConversationPage> {
       );
       if (!mounted) return;
       setState(() {
-        _turns.add((role: 'assistant', content: response, agent: agentName));
+        turns.add((role: 'assistant', content: response, agent: agentName));
         _lessonController.text = response;
       });
     } catch (error) {
       if (!mounted) return;
       setState(() {
-        _turns.removeLast();
+        turns.removeLast();
         _messageController.text = prompt;
         _error = 'The AI conversation request failed: $error';
       });
@@ -119,11 +141,11 @@ class _AiConversationPageState extends State<AiConversationPage> {
 
   Future<void> _saveLesson() async {
     final lesson = _lessonController.text.trim();
-    final lastAssistant = _turns.lastWhere(
-      (turn) => turn.role == 'assistant',
-      orElse: () => (role: '', content: '', agent: ''),
-    );
-    if (lesson.isEmpty || lastAssistant.role.isEmpty || _savingLesson) return;
+    final assistantTurns = _turns
+        .where((turn) => turn.role == 'assistant')
+        .toList();
+    if (lesson.isEmpty || assistantTurns.isEmpty || _savingLesson) return;
+    final lastAssistant = assistantTurns.last;
 
     final approved = await showDialog<bool>(
       context: context,
@@ -181,6 +203,8 @@ class _AiConversationPageState extends State<AiConversationPage> {
   @override
   Widget build(BuildContext context) {
     final canSaveLesson = _turns.any((turn) => turn.role == 'assistant');
+    final connections = _configuredConnections;
+    final selected = _selectedConnection;
     return SafeArea(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -190,8 +214,8 @@ class _AiConversationPageState extends State<AiConversationPage> {
             Text(
               'Talk with a configured AI, then write the specific lesson you want '
               'the agent to remember. Lessons are saved only when you approve them; '
-              'this does not train model weights. Connect your own OpenAI-compatible '
-              'LLM through Model settings.',
+              'this does not train model weights. Connect up to ten models or local '
+              'inference endpoints in Connections.',
               style: Theme.of(context).textTheme.bodySmall,
             ),
             Row(
@@ -199,35 +223,27 @@ class _AiConversationPageState extends State<AiConversationPage> {
                 const Text('Talk to:'),
                 const SizedBox(width: 12),
                 Expanded(
-                  child: DropdownButton<bool>(
+                  child: DropdownButton<int>(
                     isExpanded: true,
-                    value: _usingSecondary,
+                    value: selected?.slot,
                     items: [
-                      DropdownMenuItem(
-                        value: false,
-                        child: Text(
-                          '${widget.primaryProvider.displayName} · ${widget.primaryModel}',
+                      for (final connection in connections)
+                        DropdownMenuItem(
+                          value: connection.slot,
+                          child: Text(
+                            '${connection.name} · ${connection.model}',
                           overflow: TextOverflow.ellipsis,
                         ),
-                      ),
-                      DropdownMenuItem(
-                        value: true,
-                        enabled: _hasSecondary,
-                        child: Text(
-                          _hasSecondary
-                              ? 'Second AI · ${widget.secondaryModel}'
-                              : 'Second AI · configure in Model settings',
-                          overflow: TextOverflow.ellipsis,
                         ),
-                      ),
                     ],
                     onChanged: _sending
                         ? null
-                        : (value) {
-                            if (value != null) {
+                        : (slot) {
+                            if (slot != null) {
                               setState(() {
-                                _usingSecondary = value;
+                                _selectedSlot = slot;
                                 _error = null;
+                                _loadLessonForSelectedSlot();
                               });
                             }
                           },
@@ -247,7 +263,8 @@ class _AiConversationPageState extends State<AiConversationPage> {
               child: _turns.isEmpty
                   ? const Center(
                       child: Text(
-                        'Start a conversation. Use Model settings to connect your own LLM API.',
+                        'Start a conversation. Configure a model or inference '
+                        'endpoint in Connections.',
                         textAlign: TextAlign.center,
                       ),
                     )

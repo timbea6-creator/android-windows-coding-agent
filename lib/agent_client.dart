@@ -147,12 +147,13 @@ class AgentClient {
     required String endpoint,
     required String model,
     required String apiKey,
+    ModelProvider provider = ModelProvider.custom,
     required String task,
     required Map<String, String> files,
     required AgentReply draft,
   }) async {
     final text = await _complete(
-      provider: ModelProvider.custom,
+      provider: provider,
       endpoint: endpoint,
       model: model,
       apiKey: apiKey,
