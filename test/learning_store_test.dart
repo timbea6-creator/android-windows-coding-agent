@@ -35,7 +35,7 @@ void main() {
         {
           'role': 'assistant',
           'content':
-              'Updated the greeting.\n\nUpdated file: lib/main.dart\nvoid main() {}',
+              'Updated the greeting.\n\nUpdated file: lib/main.dart\nvoid main() {}\n',
         },
       ],
     });
@@ -84,7 +84,7 @@ void main() {
     expect(
       () => LearningStore.parseTrainingFiles(
         const {
-          'unknown.json': '{"input_text":"question","target_text":"answer"}',
+          'unknown.json': '{"unexpected":"record"}',
         },
       ),
       throwsFormatException,

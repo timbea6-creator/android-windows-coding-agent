@@ -97,7 +97,7 @@ void main() {
       final system = (messages.first as Map<String, dynamic>)['content'] as String;
 
       expect(result.changes, isEmpty);
-      expect(system, contains('inspect the relevant supplied files'));
+      expect(system, contains('inspect all relevant supplied files'));
       expect(system, contains('smallest complete change'));
       expect(system, contains('focused tests'));
       expect(system, contains('diagnose root causes'));
