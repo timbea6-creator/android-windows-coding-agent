@@ -3,6 +3,7 @@
 #endif
 
 #define AppName "Local Coding Agent"
+#define ProjectRoot ".."
 
 [Setup]
 AppId={{B6D1A08E-88FA-4B99-89A0-2B0402BAA7CF}
@@ -15,7 +16,7 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64
 ArchitecturesInstallIn64BitMode=x64
-OutputDir=build\installer
+OutputDir={#ProjectRoot}\build\installer
 OutputBaseFilename=Local-Coding-Agent-Windows-{#AppVersion}-Setup
 Compression=lzma2
 SolidCompression=yes
@@ -23,7 +24,7 @@ WizardStyle=modern
 UninstallDisplayIcon={app}\android_windows_coding_agent.exe
 
 [Files]
-Source: "build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#ProjectRoot}\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\android_windows_coding_agent.exe"
