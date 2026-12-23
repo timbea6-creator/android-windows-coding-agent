@@ -62,6 +62,20 @@ python -m pip install -r scripts/training-requirements.txt
 The base model must already be downloaded to the device. Training loads it with
 network access disabled; training examples and model files are not uploaded.
 
+### Use the model in other tools
+
+- **GGUF for Ollama or LM Studio:** install/clone `llama.cpp` and its Python
+  conversion requirements, then choose the base model, LoRA adapter, and
+  `llama.cpp` folder on the Train page. **Export portable GGUF** merges the
+  adapter and writes an FP16 `.gguf` file locally. Import that file into a
+  compatible tool. Conversion supports the model architectures supported by
+  the selected `llama.cpp` version and can require substantial disk space and
+  memory.
+- **Another agent on the same computer:** start local inference, choose
+  **Connect another agent**, and copy the OpenAI-compatible base URL, model ID,
+  and API key into that agent's provider settings. The local server binds to
+  loopback only; other devices cannot connect to it.
+
 ## Build
 
 Install Flutter 3.47 or newer (Dart 3.13+), then generate the native platform
@@ -83,9 +97,9 @@ GPT and DeepSeek use OpenAI-compatible chat completions.
 ## Downloadable installers
 
 The **Build installers** workflow creates an Android APK and a Windows setup
-installer. Update `version` in `pubspec.yaml`, then push the matching tag (for
-example, `v0.1.0`) to build both and attach them to a GitHub Release. You can
-also run the workflow manually and download the installers from that Actions
-run's artifacts. The APK is suitable for sideloading; configure a persistent
-Android release keystore before distributing updates, and expect Windows
-SmartScreen to warn because the setup executable is not code-signed.
+installer. Update `version` in `pubspec.yaml`, then push the matching `vX.Y.Z`
+tag to build both and attach them to a GitHub Release. You can also run the
+workflow manually and download the installers from that Actions run's
+artifacts. The APK is suitable for sideloading; configure a persistent Android
+release keystore before distributing updates, and expect Windows SmartScreen to
+warn because the setup executable is not code-signed.

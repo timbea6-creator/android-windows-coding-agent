@@ -35,12 +35,14 @@ class _TrainingPageState extends State<TrainingPage> {
   String? _modelPath;
   String? _outputRoot;
   String? _adapterPath;
+  String? _llamaCppPath;
   String? _error;
   Process? _trainingProcess;
   StreamSubscription<String>? _stdoutSubscription;
   StreamSubscription<String>? _stderrSubscription;
   bool _loading = true;
   bool _training = false;
+  bool _exporting = false;
   bool _startingRuntime = false;
 
   @override
@@ -125,6 +127,15 @@ class _TrainingPageState extends State<TrainingPage> {
       if (path != null && mounted) setState(() => _adapterPath = path);
     } catch (error) {
       _showError('Could not select the adapter folder: $error');
+    }
+  }
+
+  Future<void> _selectLlamaCpp() async {
+    try {
+      final path = await _pickDirectory('Choose the llama.cpp folder');
+      if (path != null && mounted) setState(() => _llamaCppPath = path);
+    } catch (error) {
+      _showError('Could not select the llama.cpp folder: $error');
     }
   }
 
@@ -248,6 +259,105 @@ class _TrainingPageState extends State<TrainingPage> {
     }
   }
 
+  Future<void> _exportGguf() async {
+    if (!Platform.isWindows) {
+      _showError('GGUF export runs on Windows. Android can export the JSONL dataset.');
+      return;
+    }
+    if (_modelPath == null || _adapterPath == null || _llamaCppPath == null) {
+      _showError('Choose the base model, trained adapter, and llama.cpp folder.');
+      return;
+    }
+    final chosenPath = await FilePicker.saveFile(
+      dialogTitle: 'Save portable GGUF model',
+      fileName: 'coding-agent-finetuned.gguf',
+    );
+    if (chosenPath == null) return;
+    final outputPath = chosenPath.toLowerCase().endsWith('.gguf')
+        ? chosenPath
+        : '$chosenPath.gguf';
+
+    final approved = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Export a portable GGUF model?'),
+        content: Text(
+          'This merges the local adapter into the selected base model and '
+          'converts it using llama.cpp. It may need substantial disk space and '
+          'memory. The resulting file can be imported into compatible tools '
+          'such as Ollama or LM Studio.\n\n$outputPath',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Export GGUF'),
+          ),
+        ],
+      ),
+    );
+    if (approved != true) return;
+
+    setState(() {
+      _exporting = true;
+      _error = null;
+      _logs.clear();
+    });
+    try {
+      final supportDirectory = await getApplicationSupportDirectory();
+      final script = File(
+        '${supportDirectory.path}${Platform.pathSeparator}export_gguf.py',
+      );
+      await script.parent.create(recursive: true);
+      await script.writeAsString(
+        await rootBundle.loadString('scripts/export_gguf.py'),
+        flush: true,
+      );
+      final process = await Process.start(
+        _pythonController.text.trim(),
+        [
+          '-u',
+          script.path,
+          '--model',
+          _modelPath!,
+          '--adapter',
+          _adapterPath!,
+          '--llama-cpp',
+          _llamaCppPath!,
+          '--output',
+          outputPath,
+        ],
+        runInShell: false,
+      );
+      _stdoutSubscription = process.stdout
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .listen(_appendLog);
+      _stderrSubscription = process.stderr
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .listen(_appendLog);
+      final exitCode = await process.exitCode;
+      if (!mounted) return;
+      if (exitCode == 0) {
+        setState(() => _logs.add('Portable GGUF saved to $outputPath'));
+      } else {
+        _showError('GGUF export failed with exit code $exitCode. See output below.');
+      }
+    } catch (error) {
+      _showError('Could not export the GGUF model: $error');
+    } finally {
+      await _stdoutSubscription?.cancel();
+      await _stderrSubscription?.cancel();
+      _stdoutSubscription = null;
+      _stderrSubscription = null;
+      if (mounted) setState(() => _exporting = false);
+    }
+  }
+
   Future<void> _startLocalModel() async {
     setState(() {
       _startingRuntime = true;
@@ -276,6 +386,54 @@ class _TrainingPageState extends State<TrainingPage> {
     } catch (error) {
       _showError('Could not stop the local model: $error');
     }
+  }
+
+  Future<void> _showConnectionInfo() async {
+    final endpoint = widget.runtime.endpoint;
+    final token = widget.runtime.token;
+    if (endpoint == null || token == null) {
+      _showError('Start local inference before connecting another agent.');
+      return;
+    }
+    final details =
+        'Base URL: $endpoint\n'
+        'Model ID: local-finetuned\n'
+        'API key: $token';
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Connect another local agent'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Use an OpenAI-compatible provider with these settings. '
+              'The server accepts connections from this computer only.',
+            ),
+            const SizedBox(height: 12),
+            SelectableText(details),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Close'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: details));
+              if (!mounted) return;
+              Navigator.pop(dialogContext);
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Connection settings copied.')),
+              );
+            },
+            child: const Text('Copy settings'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _cancelTraining() async {
@@ -307,7 +465,8 @@ class _TrainingPageState extends State<TrainingPage> {
         children: [
           const Text(
             'Choose approved coding examples, then create a local LoRA adapter. '
-            'The selected examples and model files are not uploaded for training.',
+            'The selected examples and model files are not uploaded for training. '
+            'Export a GGUF to use compatible models in other tools.',
           ),
           if (_error != null)
             Padding(
@@ -322,7 +481,7 @@ class _TrainingPageState extends State<TrainingPage> {
             runSpacing: 8,
             children: [
               OutlinedButton(
-                onPressed: _training ? null : _selectModel,
+                onPressed: _training || _exporting ? null : _selectModel,
                 child: Text(
                   _modelPath == null
                       ? 'Choose Hugging Face model'
@@ -330,18 +489,27 @@ class _TrainingPageState extends State<TrainingPage> {
                 ),
               ),
               OutlinedButton(
-                onPressed: _training ? null : _selectOutput,
+                onPressed: _training || _exporting ? null : _selectOutput,
                 child: Text(
                   _outputRoot == null
                       ? 'Choose adapter output folder'
                       : 'Output: ${_outputRoot!.split(Platform.pathSeparator).last}',
                 ),
               ),
+              if (canTrain)
+                OutlinedButton(
+                  onPressed: _training || _exporting ? null : _selectLlamaCpp,
+                  child: Text(
+                    _llamaCppPath == null
+                        ? 'Choose llama.cpp folder'
+                        : 'llama.cpp: ${_llamaCppPath!.split(Platform.pathSeparator).last}',
+                  ),
+                ),
               SizedBox(
                 width: 140,
                 child: TextField(
                   controller: _pythonController,
-                  enabled: !_training && !_startingRuntime,
+                  enabled: !_training && !_exporting && !_startingRuntime,
                   decoration: const InputDecoration(
                     labelText: 'Python command',
                     isDense: true,
@@ -422,12 +590,31 @@ class _TrainingPageState extends State<TrainingPage> {
               ),
               if (canTrain)
                 FilledButton(
-                  onPressed: _training ? _cancelTraining : _train,
-                  child: Text(_training ? 'Cancel training' : 'Train LoRA locally'),
+                  onPressed: _exporting
+                      ? null
+                      : _training
+                      ? _cancelTraining
+                      : _train,
+                  child: Text(
+                    _training ? 'Cancel training' : 'Train LoRA locally',
+                  ),
                 ),
               if (canTrain)
                 OutlinedButton(
-                  onPressed: _startingRuntime || _training
+                  onPressed: _training ||
+                          _exporting ||
+                          _modelPath == null ||
+                          _adapterPath == null ||
+                          _llamaCppPath == null
+                      ? null
+                      : _exportGguf,
+                  child: Text(
+                    _exporting ? 'Exporting GGUF…' : 'Export portable GGUF',
+                  ),
+                ),
+              if (canTrain)
+                OutlinedButton(
+                  onPressed: _startingRuntime || _training || _exporting
                       ? null
                       : widget.runtime.isRunning
                       ? _stopLocalModel
@@ -442,10 +629,17 @@ class _TrainingPageState extends State<TrainingPage> {
                 ),
               if (canTrain && !widget.runtime.isRunning)
                 OutlinedButton(
-                  onPressed: _startingRuntime || _training ? null : _startLocalModel,
+                  onPressed: _startingRuntime || _training || _exporting
+                      ? null
+                      : _startLocalModel,
                   child: Text(
                     _startingRuntime ? 'Loading model…' : 'Start local inference',
                   ),
+                ),
+              if (canTrain && widget.runtime.isRunning)
+                OutlinedButton(
+                  onPressed: _showConnectionInfo,
+                  child: const Text('Connect another agent'),
                 ),
             ],
           ),
