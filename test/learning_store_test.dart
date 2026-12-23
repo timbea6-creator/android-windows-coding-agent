@@ -1,7 +1,24 @@
+import 'dart:io';
+
 import 'package:android_windows_coding_agent/learning_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  late Directory storageDirectory;
+  late LearningStore store;
+
+  setUp(() async {
+    storageDirectory = await Directory.systemTemp.createTemp(
+      'coding-agent-learning-test-',
+    );
+    store = LearningStore(storageDirectory: storageDirectory);
+  });
+
+  tearDown(() async {
+    store.dispose();
+    await storageDirectory.delete(recursive: true);
+  });
+
   test('fine-tuning examples contain only approved edits', () {
     final record = LearningRecord(
       id: 'one',
@@ -71,6 +88,96 @@ void main() {
         },
       ),
       throwsFormatException,
+    );
+  });
+
+  test('coding context uses accepted lessons and approved edits only', () async {
+    await store.add(
+      LearningRecord(
+        id: 'unapproved',
+        kind: 'coding',
+        createdAt: DateTime.utc(2025),
+        prompt: 'Dart null safety',
+        response: 'Unapproved draft must stay out.',
+      ),
+    );
+    await store.add(
+      LearningRecord(
+        id: 'approved',
+        kind: 'coding',
+        createdAt: DateTime.utc(2025),
+        prompt: 'Dart null safety',
+        response: 'Approved fix.',
+        approvedChanges: const {'lib/example.dart': 'String? value;'},
+      ),
+    );
+    await store.add(
+      LearningRecord(
+        id: 'lesson',
+        kind: 'lesson',
+        createdAt: DateTime.utc(2025),
+        prompt: 'Dart null safety lesson',
+        response: 'Check nullable values before dereferencing.',
+      ),
+    );
+    await store.add(
+      LearningRecord(
+        id: 'research',
+        kind: 'research',
+        createdAt: DateTime.utc(2025),
+        prompt: 'Dart null safety',
+        response: 'Research is not an accepted coding lesson.',
+      ),
+    );
+
+    final context = await store.relevantContext('Dart null safety');
+
+    expect(context, contains('Approved fix.'));
+    expect(context, contains('Check nullable values'));
+    expect(context, isNot(contains('Unapproved draft')));
+    expect(context, isNot(contains('Research is not')));
+  });
+
+  test('accepted lessons can be edited and persist', () async {
+    await store.add(
+      LearningRecord(
+        id: 'lesson',
+        kind: 'lesson',
+        createdAt: DateTime.utc(2025),
+        prompt: 'Initial title',
+        response: 'Initial content',
+      ),
+    );
+
+    await store.updateLesson(
+      id: 'lesson',
+      title: 'Updated title',
+      content: 'Updated content',
+    );
+
+    final records = await store.load();
+    expect(records.single.prompt, 'Updated title');
+    expect(records.single.response, 'Updated content');
+  });
+
+  test('only lesson records can be edited as lessons', () async {
+    await store.add(
+      LearningRecord(
+        id: 'chat',
+        kind: 'coding',
+        createdAt: DateTime.utc(2025),
+        prompt: 'A coding chat',
+        response: 'A response',
+      ),
+    );
+
+    expect(
+      store.updateLesson(
+        id: 'chat',
+        title: 'Changed',
+        content: 'Changed',
+      ),
+      throwsStateError,
     );
   });
 }

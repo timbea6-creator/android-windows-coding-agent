@@ -21,9 +21,9 @@ buttons download only the selected platform installer.
   (64 KiB each), proposes complete-file edits, and writes them only after you
   approve the preview.
 - On Android, imports up to 50 text files from the system document picker.
-  Approved edits stay in the app until you export each changed file with the
-  Android save dialog. Android shell/build execution is intentionally not part
-  of this first version.
+  After approving edits, the Android save dialog opens for each changed file.
+  Canceled or unsaved files remain queued for export. Android shell/build
+  execution is intentionally not part of this first version.
 - Sends the selected workspace files and your prompt to the configured model
   endpoint. Do not select files you do not want to share with that provider.
 - Stores the endpoint, model name, and API key using platform secure storage.
@@ -72,6 +72,13 @@ build and install the approved source changes separately.
 - Choose a main folder on the Memory page to use it as the primary memory
   location. Existing private memory is copied there when first moved. Create
   nested subfolders and switch between them; each folder has its own memory file.
+- In **Memory**, import coding files or notes from another AI to draft reusable
+  lessons. Review and edit each proposal before accepting it. Only accepted
+  lessons, explicitly imported examples, and approved code edits are included
+  in future coding context; unapproved drafts and research summaries are not.
+  Accepted lessons are shared across GPT, Claude, DeepSeek, custom, and local
+  model choices. This is retrieval-based memory, not automatic cross-model
+  training or a change to model weights.
 - On the Train page, import TXT or Markdown files as searchable reference memory.
   When saved memory is enabled, matching notes are provided as context to coding
   requests. JSON/JSONL AI conversation exports are imported as selectable

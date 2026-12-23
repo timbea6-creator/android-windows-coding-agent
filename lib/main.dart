@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'ai_conversation_page.dart';
@@ -113,6 +114,7 @@ class _AgentHomePageState extends State<AgentHomePage> {
   String? _memoryRoot;
   String _memorySubfolder = '';
   bool _memoryLocationMigrated = false;
+  bool _hasWorkspace = false;
   int _selectedPage = 3;
   bool _busy = false;
 
@@ -181,6 +183,11 @@ class _AgentHomePageState extends State<AgentHomePage> {
         _memoryRoot = memoryRoot;
         _memorySubfolder = memorySubfolder;
       });
+      try {
+        await _restorePendingAndroidChanges();
+      } catch (error) {
+        _showError('Could not restore pending Android file saves: $error');
+      }
       try {
         final records = await _learningStore.load();
         if (!mounted) return;
@@ -491,6 +498,10 @@ class _AgentHomePageState extends State<AgentHomePage> {
   }
 
   Future<void> _chooseWorkspace() async {
+    if (Platform.isAndroid && _changedFiles.isNotEmpty) {
+      await _exportAndroidChanges();
+      if (_changedFiles.isNotEmpty) return;
+    }
     setState(() {
       _busy = true;
       _error = null;
@@ -506,6 +517,7 @@ class _AgentHomePageState extends State<AgentHomePage> {
         if (!mounted) return;
         setState(() {
           _workspaceRoot = root;
+          _hasWorkspace = true;
           _workspaceFiles
             ..clear()
             ..addAll(files);
@@ -535,6 +547,7 @@ class _AgentHomePageState extends State<AgentHomePage> {
         if (!mounted) return;
         setState(() {
           _workspaceRoot = null;
+          _hasWorkspace = true;
           _workspaceFiles
             ..clear()
             ..addAll(files);
@@ -596,7 +609,7 @@ class _AgentHomePageState extends State<AgentHomePage> {
 
   Future<void> _askAgent() async {
     final task = _promptController.text.trim();
-    if (task.isEmpty || _workspaceFiles.isEmpty) return;
+    if (task.isEmpty || !_hasWorkspace || _workspaceFiles.isEmpty) return;
     final useLocal = _useLocalModel && _localRuntime.isRunning;
     if (!useLocal && _apiKey.isEmpty) {
       _showError('Configure a model endpoint and API key first.');
@@ -654,6 +667,7 @@ class _AgentHomePageState extends State<AgentHomePage> {
       var approvedChanges = <String, String>{};
       if (reply.changes.isNotEmpty && await _confirmChanges(reply)) {
         await _applyChanges(reply.changes);
+        if (Platform.isAndroid) await _exportAndroidChanges();
         approvedChanges = {
           for (final change in reply.changes) change.path: change.content,
         };
@@ -747,6 +761,13 @@ class _AgentHomePageState extends State<AgentHomePage> {
         _changedFiles.add(change.path);
       }
     });
+    if (Platform.isAndroid) {
+      try {
+        await _persistPendingAndroidChanges();
+      } catch (error) {
+        _showError('Approved files could not be staged before export: $error');
+      }
+    }
   }
 
   Future<void> _writeWorkspaceFile(String rootPath, AgentChange change) async {
@@ -790,6 +811,7 @@ class _AgentHomePageState extends State<AgentHomePage> {
   }
 
   Future<void> _exportAndroidChanges() async {
+    var exported = 0;
     try {
       for (final path in _changedFiles.toList()) {
         final bytes = Uint8List.fromList(utf8.encode(_workspaceFiles[path]!));
@@ -798,12 +820,81 @@ class _AgentHomePageState extends State<AgentHomePage> {
           fileName: path.split('/').last,
           bytes: bytes,
         );
-        if (savedUri != null) _changedFiles.remove(path);
+        if (savedUri == null) break;
+        _changedFiles.remove(path);
+        exported++;
+        await _persistPendingAndroidChanges();
       }
-      if (mounted) setState(() {});
+      if (!mounted) return;
+      setState(() {});
+      if (exported > 0) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '$exported file(s) saved. '
+              '${_changedFiles.length} file(s) still need saving.',
+            ),
+          ),
+        );
+      } else if (_changedFiles.isNotEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('No files were saved. Approved edits remain queued.'),
+          ),
+        );
+      }
     } catch (error) {
       _showError('Could not export changed files: $error');
     }
+  }
+
+  Future<void> _restorePendingAndroidChanges() async {
+    if (!Platform.isAndroid) return;
+    final file = await _pendingAndroidChangesFile();
+    if (!await file.exists()) return;
+    if (await file.length() > 10 * 1024 * 1024) {
+      throw const FormatException('The pending file queue is too large.');
+    }
+    final decoded = jsonDecode(await file.readAsString());
+    if (decoded is! Map<String, dynamic> ||
+        decoded.length > _maxWorkspaceFiles) {
+      throw const FormatException('The pending file queue is invalid.');
+    }
+    final pending = <String, String>{};
+    for (final entry in decoded.entries) {
+      if (!AgentClient.isSafeRelativePath(entry.key) ||
+          entry.value is! String ||
+          (entry.value as String).length > 1024 * 1024) {
+        throw const FormatException('The pending file queue is invalid.');
+      }
+      pending[entry.key] = entry.value as String;
+    }
+    if (!mounted) return;
+    setState(() {
+      _workspaceFiles.addAll(pending);
+      _changedFiles.addAll(pending.keys);
+    });
+  }
+
+  Future<void> _persistPendingAndroidChanges() async {
+    final file = await _pendingAndroidChangesFile();
+    if (_changedFiles.isEmpty) {
+      if (await file.exists()) await file.delete();
+      return;
+    }
+    await file.parent.create(recursive: true);
+    final pending = <String, String>{
+      for (final path in _changedFiles)
+        if (_workspaceFiles.containsKey(path)) path: _workspaceFiles[path]!,
+    };
+    await file.writeAsString(jsonEncode(pending), flush: true);
+  }
+
+  Future<File> _pendingAndroidChangesFile() async {
+    final directory = await getApplicationSupportDirectory();
+    return File(
+      '${directory.path}${Platform.pathSeparator}pending-android-changes.json',
+    );
   }
 
   Future<void> _runCommand() async {
@@ -918,6 +1009,22 @@ class _AgentHomePageState extends State<AgentHomePage> {
     );
   }
 
+  Future<String> _proposeLearning(Map<String, String> sourceFiles) {
+    final useLocal = _useLocalModel && _localRuntime.isRunning;
+    if (!useLocal && _apiKey.isEmpty) {
+      throw const FormatException(
+        'Configure a model endpoint and API key before learning from files.',
+      );
+    }
+    return _agent.proposeLearning(
+      endpoint: useLocal ? _localRuntime.endpoint! : _endpoint,
+      model: useLocal ? 'local-finetuned' : _model,
+      apiKey: useLocal ? _localRuntime.token! : _apiKey,
+      provider: useLocal ? ModelProvider.openAI : _provider,
+      files: Map.unmodifiable(sourceFiles),
+    );
+  }
+
   Future<String> _readProcessOutput(Stream<List<int>> stream) async {
     const maxOutputBytes = 512 * 1024;
     final output = BytesBuilder(copy: false);
@@ -963,6 +1070,7 @@ class _AgentHomePageState extends State<AgentHomePage> {
             store: _learningStore,
             useSavedMemory: _useSavedMemory,
             onUseSavedMemoryChanged: _setUseSavedMemory,
+            onProposeLearning: _proposeLearning,
             memoryRoot: _memoryRoot,
             memorySubfolder: _memorySubfolder,
             onMemoryLocationChanged: _setMemoryLocation,
@@ -1043,14 +1151,20 @@ class _AgentHomePageState extends State<AgentHomePage> {
                       Expanded(
                         child: Text(
                           _workspaceRoot ??
-                              (_workspaceFiles.isEmpty
-                                  ? 'No workspace selected'
-                                  : '${_workspaceFiles.length} Android file(s) selected'),
+                              (_hasWorkspace
+                                  ? '${_workspaceFiles.length} Android file(s) selected'
+                                  : _changedFiles.isNotEmpty
+                                                  ? 'Pending Android edits need saving'
+                                                  : 'No workspace selected'),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
-                      Text('${_workspaceFiles.length} files'),
+                      Text(
+                        _hasWorkspace
+                            ? '${_workspaceFiles.length} files'
+                            : '${_changedFiles.length} pending',
+                      ),
                       const SizedBox(width: 8),
                       OutlinedButton(
                         onPressed: _busy ? null : _chooseWorkspace,
@@ -1062,8 +1176,8 @@ class _AgentHomePageState extends State<AgentHomePage> {
               ),
               Text(
                 'To edit this app, open its source project as the workspace. '
-                'Every change needs your approval; Android edits must be exported '
-                'and rebuilt manually.',
+                'Every change needs your approval; Android edits are saved through '
+                'the system save dialog and must be rebuilt manually.',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
               if (_error != null)
@@ -1182,7 +1296,7 @@ class _AgentHomePageState extends State<AgentHomePage> {
                   FilledButton.icon(
                     onPressed: _busy || _workspaceFiles.isEmpty
                         ? null
-                        : _askAgent,
+                        : (_hasWorkspace ? _askAgent : null),
                     icon: _busy
                         ? const SizedBox(
                             width: 16,

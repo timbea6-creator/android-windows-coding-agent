@@ -7,11 +7,15 @@ import 'package:material_ui/material_ui.dart';
 
 import 'learning_store.dart';
 
+typedef LearningProposalAction =
+    Future<String> Function(Map<String, String> sourceFiles);
+
 class MemoryPage extends StatefulWidget {
   const MemoryPage({
     required this.store,
     required this.useSavedMemory,
     required this.onUseSavedMemoryChanged,
+    required this.onProposeLearning,
     required this.memoryRoot,
     required this.memorySubfolder,
     required this.onMemoryLocationChanged,
@@ -21,6 +25,7 @@ class MemoryPage extends StatefulWidget {
   final LearningStore store;
   final bool useSavedMemory;
   final ValueChanged<bool> onUseSavedMemoryChanged;
+  final LearningProposalAction onProposeLearning;
   final String? memoryRoot;
   final String memorySubfolder;
   final Future<void> Function(String, String) onMemoryLocationChanged;
@@ -33,6 +38,7 @@ class _MemoryPageState extends State<MemoryPage> {
   List<LearningRecord> _records = [];
   String? _error;
   bool _loading = true;
+  bool _learning = false;
   List<String> _folders = [];
 
   @override
@@ -191,6 +197,201 @@ class _MemoryPageState extends State<MemoryPage> {
     }
   }
 
+  Future<void> _learnFromFiles() async {
+    setState(() {
+      _learning = true;
+      _error = null;
+    });
+    try {
+      final result = await FilePicker.pickFiles(
+        type: FileType.any,
+        dialogTitle: 'Choose coding examples or AI notes',
+      );
+      if (result.isEmpty) return;
+      if (result.length > 20) {
+        throw const FormatException('Choose no more than 20 files at once.');
+      }
+
+      const maxFileBytes = 64 * 1024;
+      const maxTotalBytes = 512 * 1024;
+      var totalBytes = 0;
+      final sourceFiles = <String, String>{};
+      for (final file in result) {
+        final size = await file.length();
+        if (size == null) {
+          throw FormatException('Could not read the size of "${file.name}".');
+        }
+        if (size > maxFileBytes) {
+          throw FormatException(
+            '"${file.name}" is larger than the 64 KiB per-file limit.',
+          );
+        }
+        totalBytes += size.toInt();
+        if (totalBytes > maxTotalBytes) {
+          throw const FormatException(
+            'Selected learning files exceed the 512 KiB total limit.',
+          );
+        }
+        final contents = utf8.decode(await file.readAsBytes());
+        var sourceName = file.name;
+        var duplicate = 1;
+        while (sourceFiles.containsKey(sourceName)) {
+          final dot = file.name.lastIndexOf('.');
+          final stem = dot > 0 ? file.name.substring(0, dot) : file.name;
+          final extension = dot > 0 ? file.name.substring(dot) : '';
+          sourceName = '$stem ($duplicate)$extension';
+          duplicate++;
+        }
+        sourceFiles[sourceName] = contents;
+      }
+      if (!mounted) return;
+      if (!await _confirmLearningSources(sourceFiles) || !mounted) return;
+      final proposal = await widget.onProposeLearning(sourceFiles);
+      if (proposal.length > 64 * 1024) {
+        throw const FormatException(
+          'The proposed lesson is larger than the 64 KiB limit.',
+        );
+      }
+      if (!mounted) return;
+      final editedLesson = await _editLesson(
+        title: 'Learned coding practices',
+        content: proposal,
+        acceptLabel: 'Accept lesson',
+      );
+      if (!mounted || editedLesson == null) return;
+      await widget.store.add(
+        LearningRecord(
+          id: DateTime.now().microsecondsSinceEpoch.toString(),
+          kind: 'lesson',
+          createdAt: DateTime.now(),
+          prompt: editedLesson.$1,
+          response: editedLesson.$2,
+          sources: [
+            for (final name in sourceFiles.keys)
+              {'title': name, 'type': 'user-provided learning file'},
+          ],
+        ),
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Lesson accepted and saved to your learning memory.'),
+        ),
+      );
+    } catch (error) {
+      if (mounted) {
+        setState(
+          () => _error = 'Could not learn from the selected files: $error',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _learning = false);
+    }
+  }
+
+  Future<bool> _confirmLearningSources(Map<String, String> sourceFiles) async {
+    final approved = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Send selected files for a lesson draft?'),
+        content: SelectableText(
+          'These file contents will be sent to the active model endpoint. They '
+          'stay on this device only when local inference is active:\n\n'
+          '${sourceFiles.keys.join('\n')}',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Continue'),
+          ),
+        ],
+      ),
+    );
+    return approved == true;
+  }
+
+  Future<(String, String)?> _editLesson({
+    required String title,
+    required String content,
+    required String acceptLabel,
+  }) async {
+    final titleController = TextEditingController(text: title);
+    final contentController = TextEditingController(text: content);
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Review and edit this lesson'),
+        content: SizedBox(
+          width: 640,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: titleController,
+                  decoration: const InputDecoration(labelText: 'Lesson title'),
+                  maxLength: 160,
+                ),
+                TextField(
+                  controller: contentController,
+                  decoration: const InputDecoration(
+                    labelText: 'Lesson content',
+                    alignLabelWithHint: true,
+                  ),
+                  minLines: 8,
+                  maxLines: 16,
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Discard'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(acceptLabel),
+          ),
+        ],
+      ),
+    );
+    final result = accepted == true
+        ? (titleController.text.trim(), contentController.text.trim())
+        : null;
+    titleController.dispose();
+    contentController.dispose();
+    if (result != null && (result.$1.isEmpty || result.$2.isEmpty)) {
+      throw const FormatException('A lesson needs a title and some content.');
+    }
+    return result;
+  }
+
+  Future<void> _editAcceptedLesson(LearningRecord record) async {
+    try {
+      final edited = await _editLesson(
+        title: record.prompt,
+        content: record.response,
+        acceptLabel: 'Save lesson',
+      );
+      if (edited == null) return;
+      await widget.store.updateLesson(
+        id: record.id,
+        title: edited.$1,
+        content: edited.$2,
+      );
+    } catch (error) {
+      if (mounted) {
+        setState(() => _error = 'Could not update this lesson: $error');
+      }
+    }
+  }
+
   Future<void> _saveMemoryFile() async {
     try {
       final contents = await widget.store.exportMemoryJson();
@@ -320,6 +521,38 @@ class _MemoryPageState extends State<MemoryPage> {
             value: widget.useSavedMemory,
             onChanged: widget.onUseSavedMemoryChanged,
           ),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text(
+                    'Learn from coding files or notes from another AI. The selected '
+                    'model drafts a lesson; only lessons you review and accept are '
+                    'saved or used as coding context. This does not train model weights.',
+                  ),
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: FilledButton.icon(
+                      onPressed: _learning ? null : _learnFromFiles,
+                      icon: _learning
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.school_outlined),
+                      label: Text(
+                        _learning ? 'Preparing lesson…' : 'Learn from files',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
           if (_error != null)
             Text(
               _error!,
@@ -368,10 +601,20 @@ class _MemoryPageState extends State<MemoryPage> {
                           subtitle: Text(
                             '${record.kind} · ${record.createdAt.toLocal()}',
                           ),
-                          trailing: IconButton(
-                            tooltip: 'Delete this item',
-                            onPressed: () => _deleteRecord(record),
-                            icon: const Icon(Icons.delete_outline),
+                          trailing: Wrap(
+                            children: [
+                              if (record.kind == 'lesson')
+                                IconButton(
+                                  tooltip: 'Edit accepted lesson',
+                                  onPressed: () => _editAcceptedLesson(record),
+                                  icon: const Icon(Icons.edit_outlined),
+                                ),
+                              IconButton(
+                                tooltip: 'Delete this item',
+                                onPressed: () => _deleteRecord(record),
+                                icon: const Icon(Icons.delete_outline),
+                              ),
+                            ],
                           ),
                           childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
                           children: [

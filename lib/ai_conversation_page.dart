@@ -154,7 +154,7 @@ class _AiConversationPageState extends State<AiConversationPage> {
       await widget.store.add(
         LearningRecord(
           id: DateTime.now().microsecondsSinceEpoch.toString(),
-          kind: 'reference',
+          kind: 'lesson',
           createdAt: DateTime.now(),
           prompt: 'User-directed lesson from ${lastAssistant.agent}',
           response: lesson,

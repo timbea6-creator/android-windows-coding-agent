@@ -77,6 +77,10 @@ class LearningRecord {
 }
 
 class LearningStore extends ChangeNotifier {
+  LearningStore({Directory? storageDirectory})
+    : _storageDirectory = storageDirectory;
+
+  final Directory? _storageDirectory;
   File? _file;
   String? _memoryRoot;
   String _memorySubfolder = '';
@@ -182,6 +186,28 @@ class LearningStore extends ChangeNotifier {
 
   Future<void> add(LearningRecord record) => _serialize(() async {
     final records = (await load()).toList()..insert(0, record);
+    await _save(records);
+  });
+
+  Future<void> updateLesson({
+    required String id,
+    required String title,
+    required String content,
+  }) => _serialize(() async {
+    final records = (await load()).toList();
+    final index = records.indexWhere((record) => record.id == id);
+    if (index < 0 || records[index].kind != 'lesson') {
+      throw StateError('The approved lesson could not be found.');
+    }
+    final previous = records[index];
+    records[index] = LearningRecord(
+      id: previous.id,
+      kind: previous.kind,
+      createdAt: previous.createdAt,
+      prompt: title,
+      response: content,
+      sources: previous.sources,
+    );
     await _save(records);
   });
 
@@ -430,6 +456,14 @@ class LearningStore extends ChangeNotifier {
     if (terms.isEmpty) return '';
 
     final candidates = (await load())
+        .where(
+          (record) =>
+              record.kind == 'lesson' ||
+              record.kind == 'reference' ||
+              record.kind == 'training' ||
+              (record.kind == 'coding' &&
+                  record.approvedChanges.isNotEmpty),
+        )
         .map((record) {
           final searchable =
               '${record.prompt}\n${record.response}\n'
@@ -504,7 +538,7 @@ class LearningStore extends ChangeNotifier {
     final root = _memoryRoot;
     final subfolder = _memorySubfolder;
     final directory = root == null
-        ? await getApplicationSupportDirectory()
+        ? _storageDirectory ?? await getApplicationSupportDirectory()
         : Directory(
             subfolder.isEmpty
                 ? root
