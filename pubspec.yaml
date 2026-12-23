@@ -11,7 +11,9 @@ dependencies:
   flutter:
     sdk: flutter
   flutter_secure_storage: ^11.2.0
+  html: ^0.15.8
   material_ui: ^1.14.0
+  path_provider: ^2.1.7
 
 dev_dependencies:
   flutter_test:
@@ -19,3 +21,6 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - scripts/local_model_server.py
+    - scripts/train_lora.py

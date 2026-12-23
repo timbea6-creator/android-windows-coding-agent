@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -7,6 +8,12 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'agent_client.dart';
+import 'learning_store.dart';
+import 'local_model_runtime.dart';
+import 'memory_page.dart';
+import 'research_page.dart';
+import 'research_service.dart';
+import 'training_page.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -80,6 +87,8 @@ class _AgentHomePageState extends State<AgentHomePage> {
 
   final _storage = FlutterSecureStorage();
   final _agent = AgentClient();
+  final _learningStore = LearningStore();
+  final _localRuntime = LocalModelRuntime();
   final _promptController = TextEditingController();
   final _commandController = TextEditingController();
   final _messages = <_ChatMessage>[];
@@ -89,9 +98,13 @@ class _AgentHomePageState extends State<AgentHomePage> {
   String _endpoint = 'https://api.openai.com/v1';
   String _model = 'gpt-4o-mini';
   String _apiKey = '';
+  ModelProvider _provider = ModelProvider.openAI;
   String? _workspaceRoot;
   String? _error;
   String? _commandOutput;
+  bool _useSavedMemory = false;
+  bool _useLocalModel = false;
+  int _selectedPage = 3;
   bool _busy = false;
 
   @override
@@ -104,6 +117,8 @@ class _AgentHomePageState extends State<AgentHomePage> {
   void dispose() {
     _promptController.dispose();
     _commandController.dispose();
+    _learningStore.dispose();
+    unawaited(_localRuntime.stop());
     super.dispose();
   }
 
@@ -113,19 +128,46 @@ class _AgentHomePageState extends State<AgentHomePage> {
         _storage.read(key: 'endpoint'),
         _storage.read(key: 'model'),
         _storage.read(key: 'api_key'),
+        _storage.read(key: 'use_saved_memory'),
+        _storage.read(key: 'provider'),
+      ]);
+      final provider = ModelProvider.fromStorage(values[4]);
+      final providerValues = await Future.wait([
+        _storage.read(key: '${provider.storageKey}_endpoint'),
+        _storage.read(key: '${provider.storageKey}_model'),
+        _storage.read(key: '${provider.storageKey}_api_key'),
       ]);
       if (!mounted) return;
       setState(() {
-        _endpoint = values[0] ?? _endpoint;
-        _model = values[1] ?? _model;
-        _apiKey = values[2] ?? '';
+        _endpoint =
+            providerValues[0] ?? values[0] ?? provider.defaultEndpoint;
+        _model = providerValues[1] ?? values[1] ?? provider.defaultModel;
+        _apiKey = providerValues[2] ?? values[2] ?? '';
+        _useSavedMemory = values[3] == 'true';
+        _provider = provider;
       });
+      try {
+        final records = await _learningStore.load();
+        if (!mounted) return;
+        setState(() {
+          for (final record in records.reversed) {
+            if (record.kind == 'coding') {
+              _messages
+                ..add(_ChatMessage('You', record.prompt))
+                ..add(_ChatMessage('Agent', record.response));
+            }
+          }
+        });
+      } catch (error) {
+        _showError('Could not load saved coding history: $error');
+      }
     } catch (error) {
       _showError('Could not read saved settings: $error');
     }
   }
 
   Future<void> _configure() async {
+    var dialogProvider = _provider;
     final endpointController = TextEditingController(text: _endpoint);
     final modelController = TextEditingController(text: _model);
     final keyController = TextEditingController(text: _apiKey);
@@ -133,29 +175,97 @@ class _AgentHomePageState extends State<AgentHomePage> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Model settings'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: endpointController,
-                decoration: const InputDecoration(
-                  labelText: 'OpenAI-compatible endpoint',
-                  hintText: 'https://api.openai.com/v1',
+        content: StatefulBuilder(
+          builder: (context, setDialogState) => SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                DropdownButtonFormField<ModelProvider>(
+                  key: ValueKey(dialogProvider),
+                  initialValue: dialogProvider,
+                  decoration: const InputDecoration(labelText: 'Provider'),
+                  items: [
+                    for (final provider in ModelProvider.values)
+                      DropdownMenuItem(
+                        value: provider,
+                        child: Text(provider.displayName),
+                      ),
+                  ],
+                  onChanged: (provider) async {
+                    if (provider == null) return;
+                    setDialogState(() {
+                      dialogProvider = provider;
+                      endpointController.text = provider.defaultEndpoint;
+                      modelController.text = provider.defaultModel;
+                      keyController.clear();
+                    });
+                    try {
+                      final values = await Future.wait([
+                        _storage.read(
+                          key: '${provider.storageKey}_endpoint',
+                        ),
+                        _storage.read(key: '${provider.storageKey}_model'),
+                        _storage.read(
+                          key: '${provider.storageKey}_api_key',
+                        ),
+                      ]);
+                      if (!context.mounted || dialogProvider != provider) {
+                        return;
+                      }
+                      final isCurrentProvider = provider == _provider;
+                      setDialogState(() {
+                        endpointController.text =
+                            values[0] ??
+                            (isCurrentProvider
+                                ? _endpoint
+                                : provider.defaultEndpoint);
+                        modelController.text =
+                            values[1] ??
+                            (isCurrentProvider ? _model : provider.defaultModel);
+                        keyController.text =
+                            values[2] ?? (isCurrentProvider ? _apiKey : '');
+                      });
+                    } catch (error) {
+                      if (context.mounted && dialogProvider == provider) {
+                        _showError(
+                          'Could not load saved ${provider.displayName} settings: $error',
+                        );
+                      }
+                    }
+                  },
                 ),
-                keyboardType: TextInputType.url,
-              ),
-              TextField(
-                controller: modelController,
-                decoration: const InputDecoration(labelText: 'Model'),
-              ),
-              TextField(
-                controller: keyController,
-                decoration: const InputDecoration(labelText: 'API key'),
-                obscureText: true,
-                autocorrect: false,
-              ),
-            ],
+                TextField(
+                  controller: endpointController,
+                  decoration: InputDecoration(
+                    labelText: 'API endpoint',
+                    hintText: dialogProvider.defaultEndpoint.isEmpty
+                        ? 'https://your-provider.example/v1'
+                        : dialogProvider.defaultEndpoint,
+                  ),
+                  keyboardType: TextInputType.url,
+                ),
+                TextField(
+                  controller: modelController,
+                  decoration: InputDecoration(
+                    labelText: 'Model ID',
+                    hintText: dialogProvider.defaultModel,
+                  ),
+                ),
+                TextField(
+                  controller: keyController,
+                  decoration: InputDecoration(
+                    labelText: '${dialogProvider.displayName} API key',
+                  ),
+                  obscureText: true,
+                  autocorrect: false,
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'Choose a source workspace to edit. Proposed changes are '
+                  'previewed and only written after you approve them.',
+                ),
+              ],
+            ),
           ),
         ),
         actions: [
@@ -185,12 +295,26 @@ class _AgentHomePageState extends State<AgentHomePage> {
           _storage.write(key: 'endpoint', value: endpoint),
           _storage.write(key: 'model', value: model),
           _storage.write(key: 'api_key', value: key),
+          _storage.write(key: 'provider', value: dialogProvider.storageKey),
+          _storage.write(
+            key: '${dialogProvider.storageKey}_endpoint',
+            value: endpoint,
+          ),
+          _storage.write(
+            key: '${dialogProvider.storageKey}_model',
+            value: model,
+          ),
+          _storage.write(
+            key: '${dialogProvider.storageKey}_api_key',
+            value: key,
+          ),
         ]);
         if (!mounted) return;
         setState(() {
           _endpoint = endpoint;
           _model = model;
           _apiKey = key;
+          _provider = dialogProvider;
           _error = null;
         });
       } catch (error) {
@@ -309,7 +433,8 @@ class _AgentHomePageState extends State<AgentHomePage> {
   Future<void> _askAgent() async {
     final task = _promptController.text.trim();
     if (task.isEmpty || _workspaceFiles.isEmpty) return;
-    if (_apiKey.isEmpty) {
+    final useLocal = _useLocalModel && _localRuntime.isRunning;
+    if (!useLocal && _apiKey.isEmpty) {
       _showError('Configure a model endpoint and API key first.');
       return;
     }
@@ -320,17 +445,40 @@ class _AgentHomePageState extends State<AgentHomePage> {
       _promptController.clear();
     });
     try {
+      final memoryContext = _useSavedMemory
+          ? await _learningStore.relevantContext(task)
+          : '';
       final reply = await _agent.request(
-        endpoint: _endpoint,
-        model: _model,
-        apiKey: _apiKey,
+        endpoint: useLocal ? _localRuntime.endpoint! : _endpoint,
+        model: useLocal ? 'local-finetuned' : _model,
+        apiKey: useLocal ? _localRuntime.token! : _apiKey,
+        provider: useLocal ? ModelProvider.openAI : _provider,
         task: task,
         files: Map.unmodifiable(_workspaceFiles),
+        memoryContext: memoryContext,
       );
       if (!mounted) return;
       setState(() => _messages.add(_ChatMessage('Agent', reply.message)));
+      var approvedChanges = <String, String>{};
       if (reply.changes.isNotEmpty && await _confirmChanges(reply)) {
         await _applyChanges(reply.changes);
+        approvedChanges = {
+          for (final change in reply.changes) change.path: change.content,
+        };
+      }
+      try {
+        await _learningStore.add(
+          LearningRecord(
+            id: DateTime.now().microsecondsSinceEpoch.toString(),
+            kind: 'coding',
+            createdAt: DateTime.now(),
+            prompt: task,
+            response: reply.message,
+            approvedChanges: approvedChanges,
+          ),
+        );
+      } catch (error) {
+        _showError('The coding result could not be saved to memory: $error');
       }
     } catch (error) {
       _showError('The coding request failed: $error');
@@ -533,6 +681,51 @@ class _AgentHomePageState extends State<AgentHomePage> {
     if (mounted) setState(() => _error = message);
   }
 
+  Future<void> _setUseSavedMemory(bool enabled) async {
+    try {
+      await _storage.write(
+        key: 'use_saved_memory',
+        value: enabled ? 'true' : 'false',
+      );
+      if (mounted) setState(() => _useSavedMemory = enabled);
+    } catch (error) {
+      _showError('Could not save the memory setting: $error');
+    }
+  }
+
+  void _onRuntimeChanged(bool running) {
+    if (!mounted) return;
+    setState(() => _useLocalModel = running);
+  }
+
+  Future<String> _researchSources(
+    String question,
+    List<ResearchSource> sources,
+  ) {
+    final useLocal = _useLocalModel && _localRuntime.isRunning;
+    if (!useLocal && _apiKey.isEmpty) {
+      throw const FormatException(
+        'Configure a model endpoint and API key before researching.',
+      );
+    }
+    return _agent.research(
+      endpoint: useLocal ? _localRuntime.endpoint! : _endpoint,
+      model: useLocal ? 'local-finetuned' : _model,
+      apiKey: useLocal ? _localRuntime.token! : _apiKey,
+      provider: useLocal ? ModelProvider.openAI : _provider,
+      question: question,
+      sources: [
+        for (var index = 0; index < sources.length; index++)
+          {
+            'number': '${index + 1}',
+            'title': sources[index].title,
+            'url': sources[index].url.toString(),
+            'text': sources[index].content,
+          },
+      ],
+    );
+  }
+
   Future<String> _readProcessOutput(Stream<List<int>> stream) async {
     const maxOutputBytes = 512 * 1024;
     final output = BytesBuilder(copy: false);
@@ -552,20 +745,79 @@ class _AgentHomePageState extends State<AgentHomePage> {
 
   @override
   Widget build(BuildContext context) {
-    final isWindows = Platform.isWindows;
+    const titles = [
+      'Persistent memory',
+      'Train or fine-tune',
+      'On-demand research',
+      'Coding agent',
+    ];
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Local Coding Agent'),
+        title: Text(titles[_selectedPage]),
         actions: [
-          IconButton(
-            tooltip: 'Model settings',
-            onPressed: _busy ? null : _configure,
-            icon: const Icon(Icons.settings),
+          if (_selectedPage == 3)
+            IconButton(
+              tooltip: 'Model settings',
+              onPressed: _busy ? null : _configure,
+              icon: const Icon(Icons.settings),
+            ),
+        ],
+      ),
+      body: IndexedStack(
+        index: _selectedPage,
+        children: [
+          MemoryPage(
+            store: _learningStore,
+            useSavedMemory: _useSavedMemory,
+            onUseSavedMemoryChanged: _setUseSavedMemory,
+          ),
+          TrainingPage(
+            store: _learningStore,
+            runtime: _localRuntime,
+            onRuntimeChanged: _onRuntimeChanged,
+          ),
+          ResearchPage(
+            store: _learningStore,
+            onResearch: _researchSources,
+          ),
+          _buildCodingPage(),
+        ],
+      ),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _selectedPage,
+        onDestinationSelected: (index) {
+          setState(() {
+            _selectedPage = index;
+            _error = null;
+          });
+        },
+        destinations: const [
+          NavigationDestination(
+            icon: Icon(Icons.psychology_outlined),
+            label: 'Memory',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.school_outlined),
+            label: 'Train',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.travel_explore),
+            label: 'Research',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.code),
+            label: 'Code',
           ),
         ],
       ),
-      body: SafeArea(
-        child: Padding(
+    );
+  }
+
+  Widget _buildCodingPage() {
+    final isWindows = Platform.isWindows;
+    final localReady = _localRuntime.isRunning;
+    return SafeArea(
+      child: Padding(
           padding: const EdgeInsets.all(16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -597,6 +849,12 @@ class _AgentHomePageState extends State<AgentHomePage> {
                   ),
                 ),
               ),
+              Text(
+                'To edit this app, open its source project as the workspace. '
+                'Every change needs your approval; Android edits must be exported '
+                'and rebuilt manually.',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
               if (_error != null)
                 MaterialBanner(
                   content: Text(_error!),
@@ -608,6 +866,19 @@ class _AgentHomePageState extends State<AgentHomePage> {
                     ),
                   ],
                 ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Use the local fine-tuned model'),
+                subtitle: Text(
+                  localReady
+                      ? 'Requests use the model running on this device.'
+                      : 'Start local inference from Train to enable this option.',
+                ),
+                value: _useLocalModel && localReady,
+                onChanged: localReady
+                    ? (enabled) => setState(() => _useLocalModel = enabled)
+                    : null,
+              ),
               Expanded(
                 child: _messages.isEmpty
                     ? const Center(
@@ -675,7 +946,9 @@ class _AgentHomePageState extends State<AgentHomePage> {
                   ),
                 ),
               Text(
-                'Your prompt and selected file contents are sent to the configured model endpoint.',
+                _useLocalModel && localReady
+                    ? 'Your prompt and selected file contents are sent to the local model on this device.'
+                    : 'Your prompt and selected file contents are sent to the configured model endpoint.',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
               const SizedBox(height: 8),
@@ -712,7 +985,6 @@ class _AgentHomePageState extends State<AgentHomePage> {
               ),
             ],
           ),
-        ),
       ),
     );
   }
