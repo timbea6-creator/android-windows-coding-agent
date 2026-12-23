@@ -3,10 +3,9 @@
 #endif
 
 #define AppName "Local Coding Agent"
-#define AppId "B6D1A08E-88FA-4B99-89A0-2B0402BAA7CF"
 
 [Setup]
-AppId={{#AppId}
+AppId={{B6D1A08E-88FA-4B99-89A0-2B0402BAA7CF}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher=timbea6-creator
