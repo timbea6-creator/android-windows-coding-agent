@@ -3,6 +3,7 @@ import hmac
 import json
 import os
 import sys
+import time
 import traceback
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -50,6 +51,26 @@ def make_handler(model, tokenizer, device, token):
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
+            if self.path == "/v1/models":
+                authorization = self.headers.get("Authorization", "")
+                if not hmac.compare_digest(authorization, f"Bearer {token}"):
+                    self.send_error(401)
+                    return
+                self._send_json(
+                    200,
+                    {
+                        "object": "list",
+                        "data": [
+                            {
+                                "id": "local-finetuned",
+                                "object": "model",
+                                "created": int(time.time()),
+                                "owned_by": "local",
+                            }
+                        ],
+                    },
+                )
+                return
             if self.path != "/health":
                 self.send_error(404)
                 return
@@ -63,12 +84,14 @@ def make_handler(model, tokenizer, device, token):
             if not hmac.compare_digest(authorization, f"Bearer {token}"):
                 self.send_error(401)
                 return
+            stream_started = False
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 if length <= 0 or length > 6 * 1024 * 1024:
                     self.send_error(413)
                     return
                 payload = json.loads(self.rfile.read(length))
+                streaming = payload.get("stream") is True
                 messages = payload.get("messages")
                 if not isinstance(messages, list) or not messages:
                     raise ValueError("A non-empty messages array is required.")
@@ -90,6 +113,9 @@ def make_handler(model, tokenizer, device, token):
                     truncation=True,
                     max_length=8192,
                 ).to(device)
+                if streaming:
+                    self._begin_stream(payload.get("model", "local-finetuned"))
+                    stream_started = True
                 with torch.inference_mode():
                     output = model.generate(
                         **inputs,
@@ -101,21 +127,116 @@ def make_handler(model, tokenizer, device, token):
                     output[0][inputs["input_ids"].shape[-1]:],
                     skip_special_tokens=True,
                 )
-                self._send_json(
-                    200,
-                    {
-                        "choices": [
-                            {
-                                "message": {
-                                    "role": "assistant",
-                                    "content": content,
-                                }
-                            }
-                        ]
-                    },
-                )
+                if streaming:
+                    self._finish_stream(
+                        content,
+                        payload.get("model", "local-finetuned"),
+                    )
+                else:
+                    self._send_json(
+                        200,
+                        {
+                            "id": "chatcmpl-local",
+                            "object": "chat.completion",
+                            "created": int(time.time()),
+                            "model": payload.get("model", "local-finetuned"),
+                            "choices": [
+                                {
+                                    "index": 0,
+                                    "message": {
+                                        "role": "assistant",
+                                        "content": content,
+                                    },
+                                    "finish_reason": "stop",
+                                },
+                            ],
+                            "usage": {
+                                "prompt_tokens": int(
+                                    inputs["input_ids"].shape[-1]
+                                ),
+                                "completion_tokens": int(
+                                    output.shape[-1]
+                                    - inputs["input_ids"].shape[-1]
+                                ),
+                                "total_tokens": int(output.shape[-1]),
+                            },
+                        },
+                    )
             except Exception as error:
-                self._send_json(500, {"error": str(error)})
+                if stream_started:
+                    self._send_stream_event(
+                        {
+                            "error": {
+                                "message": str(error),
+                            }
+                        }
+                    )
+                    self.wfile.write(b"data: [DONE]\n\n")
+                    self.wfile.flush()
+                else:
+                    self._send_json(500, {"error": str(error)})
+
+        def _begin_stream(self, model_id):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            self._send_stream_event(
+                {
+                    "id": "chatcmpl-local",
+                    "object": "chat.completion.chunk",
+                    "created": int(time.time()),
+                    "model": model_id,
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {"role": "assistant"},
+                            "finish_reason": None,
+                        }
+                    ],
+                }
+            )
+
+        def _finish_stream(self, content, model_id):
+            common = {
+                "id": "chatcmpl-local",
+                "object": "chat.completion.chunk",
+                "created": int(time.time()),
+                "model": model_id,
+            }
+            self._send_stream_event(
+                {
+                    **common,
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {"content": content},
+                            "finish_reason": None,
+                        }
+                    ],
+                }
+            )
+            self._send_stream_event(
+                {
+                    **common,
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                }
+            )
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+
+        def _send_stream_event(self, value):
+            body = json.dumps(value).encode("utf-8")
+            self.wfile.write(b"data: " + body + b"\n\n")
+            self.wfile.flush()
 
         def _send_json(self, status, value):
             body = json.dumps(value).encode("utf-8")

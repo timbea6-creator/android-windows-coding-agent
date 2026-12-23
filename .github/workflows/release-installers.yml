@@ -83,15 +83,48 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          path: dist
+          path: dist/installers
           merge-multiple: true
+      - name: Assemble full install bundle
+        shell: bash
+        run: |
+          bundle="dist/full-bundle/Local-Coding-Agent"
+          mkdir -p "$bundle/installers"
+          rsync -a \
+            --exclude='.git/' \
+            --exclude='.dart_tool/' \
+            --exclude='build/' \
+            --exclude='dist/' \
+            ./ "$bundle/"
+          cp dist/installers/Local-Coding-Agent-Android.apk "$bundle/installers/"
+          cp dist/installers/Local-Coding-Agent-Windows-Setup.exe "$bundle/installers/"
+          cat > "$bundle/INSTALL.txt" <<'EOF'
+          Local Coding Agent - full install bundle
+
+          Android:
+          installers/Local-Coding-Agent-Android.apk is the Android app installer.
+          Open it on your Android device and allow installation from this source if prompted.
+
+          Windows:
+          Run installers/Local-Coding-Agent-Windows-Setup.exe.
+          Windows may show a SmartScreen warning because the installer is not code-signed.
+
+          Source and development:
+          The complete project source is in this folder. Install Flutter, then run
+          scripts/bootstrap_platforms.sh and flutter pub get as described in README.md.
+          EOF
+          (cd dist/full-bundle && zip -qr ../Local-Coding-Agent-Full-Bundle.zip Local-Coding-Agent)
       - name: Publish installers to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* \
+          gh release create "$GITHUB_REF_NAME" \
+            dist/installers/Local-Coding-Agent-Android.apk \
+            dist/installers/Local-Coding-Agent-Windows-Setup.exe \
+            dist/Local-Coding-Agent-Full-Bundle.zip \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --title "Local Coding Agent $GITHUB_REF_NAME" \

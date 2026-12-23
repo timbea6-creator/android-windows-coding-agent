@@ -6,11 +6,14 @@ OpenAI-compatible APIs, and Anthropic Claude through the Messages API.
 
 ## Install
 
+[![Download full install bundle](https://img.shields.io/badge/Download-Full_Install_Bundle-5C4B8A?logo=github&logoColor=white)](https://github.com/timbea6-creator/android-windows-coding-agent/releases/latest/download/Local-Coding-Agent-Full-Bundle.zip)
 [![Install Android](https://img.shields.io/badge/Install-Android_APK-3DDC84?logo=android&logoColor=white)](https://github.com/timbea6-creator/android-windows-coding-agent/releases/latest/download/Local-Coding-Agent-Android.apk)
 [![Install Windows](https://img.shields.io/badge/Install-Windows-0078D4?logo=windows&logoColor=white)](https://github.com/timbea6-creator/android-windows-coding-agent/releases/latest/download/Local-Coding-Agent-Windows-Setup.exe)
 
-These buttons download the latest Android APK or Windows setup installer.
-They will work after the first tagged release is published.
+The full install bundle ZIP contains all project files in one folder, plus the
+Android APK and Windows installer in its `installers` subfolder. Open
+`INSTALL.txt` inside the extracted folder for installation steps. The separate
+buttons download only the selected platform installer.
 
 ## What it does
 
@@ -26,11 +29,30 @@ They will work after the first tagged release is published.
 - Stores the endpoint, model name, and API key using platform secure storage.
 - Selects OpenAI, Anthropic, DeepSeek, or a custom OpenAI-compatible provider in
   **Model settings**. Enter the model ID and API key for the selected provider.
+- **AI chat** lets you hold a conversation with the configured primary AI or
+  second OpenAI-compatible AI. Edit the lesson text and explicitly save it to
+  memory; saved lessons can inform coding requests when memory is enabled.
+  Saving a lesson is retrieval memory, not model-weight training.
+- To use an LLM you are building, select **Custom OpenAI-compatible** in Model
+  settings and enter its chat-completions endpoint and model ID. An API key is
+  optional for Custom/local endpoints. Use AI chat to converse with it; to have
+  the agent edit the LLM project, open that project's source as the coding
+  workspace and review/approve each proposed change.
+- **Model settings** links directly to the [OpenAI API key page](https://platform.openai.com/api-keys)
+  and [DeepSeek API key page](https://platform.deepseek.com/api_keys).
 - On Windows, runs a manually entered PowerShell command in the workspace only
   after a confirmation dialog. Commands run with your Windows account.
 
 The agent never runs model-generated commands. Review each proposed file change
 before applying it.
+
+Coding requests use general software-engineering practices: inspect supplied
+files, diagnose root causes, match project conventions, make the smallest
+complete change, consider edge cases and security, and suggest focused tests
+when relevant. This uses common coding-agent practices rather than imitating a
+specific model's proprietary style. The model cannot see files you did not
+select, run tools, or verify tests; it must report missing context and
+validation limits instead of claiming work it did not do.
 
 To let the agent edit its own source, open the repository containing this app
 as the workspace (or select its source files on Android) and describe the
@@ -41,8 +63,22 @@ build and install the approved source changes separately.
 ## Memory, research, and local fine-tuning
 
 - Coding prompts and responses, approved edits, and research summaries are saved
-  in the app's local support folder. Saved coding memory is only sent to a model
-  when the memory setting is enabled; saved data is not encrypted by the app.
+  in the app's private support folder until you select a memory folder. Saved
+  memory is only sent to a model when enabled; saved data is not encrypted by
+  the app.
+- The Memory page can export the complete memory as JSON to a folder you choose
+  and import that JSON on another install. Import merges records and skips IDs
+  already present.
+- Choose a main folder on the Memory page to use it as the primary memory
+  location. Existing private memory is copied there when first moved. Create
+  nested subfolders and switch between them; each folder has its own memory file.
+- On the Train page, import TXT or Markdown files as searchable reference memory.
+  When saved memory is enabled, matching notes are provided as context to coding
+  requests. JSON/JSONL AI conversation exports are imported as selectable
+  fine-tuning examples. Supported pairs include OpenAI `messages`, ChatGPT
+  `mapping` exports, ShareGPT `conversations`, Alpaca
+  `instruction`/`input`/`output`, and `prompt`/`completion` or
+  `question`/`answer`.
 - Research accepts up to three URLs per request. It reads those URLs only,
   extracts page text or available YouTube captions, and sends the source text
   with your question to the selected model endpoint. A transcript can be pasted
@@ -73,8 +109,13 @@ network access disabled; training examples and model files are not uploaded.
   memory.
 - **Another agent on the same computer:** start local inference, choose
   **Connect another agent**, and copy the OpenAI-compatible base URL, model ID,
-  and API key into that agent's provider settings. The local server binds to
-  loopback only; other devices cannot connect to it.
+  and API key into that agent's provider settings. The endpoint supports
+  OpenAI-compatible model listing and streaming or non-streaming chat
+  completions. It binds to loopback only; other devices cannot connect to it.
+- **Agent collaboration:** configure a second OpenAI-compatible endpoint in
+  **Model settings**. For each coding task, the first agent drafts a result and
+  the second reviews/refines it. Both endpoints receive the task and selected
+  workspace files; review and approve the final proposed changes as usual.
 
 ## Build
 

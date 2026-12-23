@@ -6,7 +6,9 @@ import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
+import 'ai_conversation_page.dart';
 import 'agent_client.dart';
 import 'learning_store.dart';
 import 'local_model_runtime.dart';
@@ -98,12 +100,19 @@ class _AgentHomePageState extends State<AgentHomePage> {
   String _endpoint = 'https://api.openai.com/v1';
   String _model = 'gpt-4o-mini';
   String _apiKey = '';
+  String _reviewEndpoint = '';
+  String _reviewModel = '';
+  String _reviewApiKey = '';
   ModelProvider _provider = ModelProvider.openAI;
   String? _workspaceRoot;
   String? _error;
   String? _commandOutput;
   bool _useSavedMemory = false;
+  bool _useCollaborator = false;
   bool _useLocalModel = false;
+  String? _memoryRoot;
+  String _memorySubfolder = '';
+  bool _memoryLocationMigrated = false;
   int _selectedPage = 3;
   bool _busy = false;
 
@@ -130,6 +139,13 @@ class _AgentHomePageState extends State<AgentHomePage> {
         _storage.read(key: 'api_key'),
         _storage.read(key: 'use_saved_memory'),
         _storage.read(key: 'provider'),
+        _storage.read(key: 'review_endpoint'),
+        _storage.read(key: 'review_model'),
+        _storage.read(key: 'review_api_key'),
+        _storage.read(key: 'use_collaborator'),
+        _storage.read(key: 'memory_root'),
+        _storage.read(key: 'memory_subfolder'),
+        _storage.read(key: 'memory_location_migrated'),
       ]);
       final provider = ModelProvider.fromStorage(values[4]);
       final providerValues = await Future.wait([
@@ -138,6 +154,19 @@ class _AgentHomePageState extends State<AgentHomePage> {
         _storage.read(key: '${provider.storageKey}_api_key'),
       ]);
       if (!mounted) return;
+      final memoryRoot = values[9];
+      final memorySubfolder = values[10] ?? '';
+      if (memoryRoot != null && memoryRoot.isNotEmpty) {
+        await _learningStore.setMemoryLocation(
+          rootPath: memoryRoot,
+          subfolder: memorySubfolder,
+          copyCurrentMemory: values[11] != 'true',
+        );
+        _memoryLocationMigrated = true;
+        if (values[11] != 'true') {
+          await _storage.write(key: 'memory_location_migrated', value: 'true');
+        }
+      }
       setState(() {
         _endpoint =
             providerValues[0] ?? values[0] ?? provider.defaultEndpoint;
@@ -145,6 +174,12 @@ class _AgentHomePageState extends State<AgentHomePage> {
         _apiKey = providerValues[2] ?? values[2] ?? '';
         _useSavedMemory = values[3] == 'true';
         _provider = provider;
+        _reviewEndpoint = values[5] ?? '';
+        _reviewModel = values[6] ?? '';
+        _reviewApiKey = values[7] ?? '';
+        _useCollaborator = values[8] == 'true';
+        _memoryRoot = memoryRoot;
+        _memorySubfolder = memorySubfolder;
       });
       try {
         final records = await _learningStore.load();
@@ -166,11 +201,39 @@ class _AgentHomePageState extends State<AgentHomePage> {
     }
   }
 
+  Future<void> _setMemoryLocation(String root, String subfolder) async {
+    await _learningStore.setMemoryLocation(
+      rootPath: root,
+      subfolder: subfolder,
+      copyCurrentMemory: _memoryRoot == null
+          ? !_memoryLocationMigrated
+          : _memoryRoot != root,
+    );
+    await Future.wait([
+      _storage.write(key: 'memory_root', value: root),
+      _storage.write(key: 'memory_subfolder', value: subfolder),
+      _storage.write(key: 'memory_location_migrated', value: 'true'),
+    ]);
+    if (!mounted) return;
+    setState(() {
+      _memoryRoot = root;
+      _memorySubfolder = subfolder;
+      _memoryLocationMigrated = true;
+      _error = null;
+    });
+  }
+
   Future<void> _configure() async {
     var dialogProvider = _provider;
     final endpointController = TextEditingController(text: _endpoint);
     final modelController = TextEditingController(text: _model);
     final keyController = TextEditingController(text: _apiKey);
+    final reviewEndpointController = TextEditingController(
+      text: _reviewEndpoint,
+    );
+    final reviewModelController = TextEditingController(text: _reviewModel);
+    final reviewKeyController = TextEditingController(text: _reviewApiKey);
+    var enableCollaborator = _useCollaborator;
     final saved = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -259,6 +322,68 @@ class _AgentHomePageState extends State<AgentHomePage> {
                   obscureText: true,
                   autocorrect: false,
                 ),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Wrap(
+                    spacing: 8,
+                    children: [
+                      TextButton.icon(
+                        onPressed: () => _openProviderAccess(
+                          'https://platform.openai.com/api-keys',
+                        ),
+                        icon: const Icon(Icons.open_in_new),
+                        label: const Text('Get GPT / OpenAI API key'),
+                      ),
+                      TextButton.icon(
+                        onPressed: () => _openProviderAccess(
+                          'https://platform.deepseek.com/api_keys',
+                        ),
+                        icon: const Icon(Icons.open_in_new),
+                        label: const Text('Get DeepSeek API key'),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 28),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Collaborate with a second agent'),
+                  subtitle: const Text(
+                    'A second OpenAI-compatible agent reviews and refines each coding result.',
+                  ),
+                  value: enableCollaborator,
+                  onChanged: (enabled) => setDialogState(
+                    () => enableCollaborator = enabled,
+                  ),
+                ),
+                if (enableCollaborator) ...[
+                  TextField(
+                    controller: reviewEndpointController,
+                    decoration: const InputDecoration(
+                      labelText: 'Second agent API endpoint',
+                      hintText: 'https://agent.example/v1',
+                    ),
+                    keyboardType: TextInputType.url,
+                  ),
+                  TextField(
+                    controller: reviewModelController,
+                    decoration: const InputDecoration(
+                      labelText: 'Second agent model ID',
+                    ),
+                  ),
+                  TextField(
+                    controller: reviewKeyController,
+                    decoration: const InputDecoration(
+                      labelText:
+                          'Second agent API key (optional for local servers)',
+                    ),
+                    obscureText: true,
+                    autocorrect: false,
+                  ),
+                  const Text(
+                    'The task, selected files, and first agent draft are sent to both agents.',
+                  ),
+                ],
                 const SizedBox(height: 8),
                 const Text(
                   'Choose a source workspace to edit. Proposed changes are '
@@ -286,9 +411,19 @@ class _AgentHomePageState extends State<AgentHomePage> {
         final endpoint = endpointController.text.trim();
         final model = modelController.text.trim();
         final key = keyController.text.trim();
-        if (endpoint.isEmpty || model.isEmpty || key.isEmpty) {
+        if (endpoint.isEmpty ||
+            model.isEmpty ||
+            (key.isEmpty && dialogProvider != ModelProvider.custom)) {
           throw const FormatException(
-            'Endpoint, model and API key are required.',
+            'Endpoint and model are required. Providers other than Custom also require an API key.',
+          );
+        }
+        final reviewEndpoint = reviewEndpointController.text.trim();
+        final reviewModel = reviewModelController.text.trim();
+        if (enableCollaborator &&
+            (reviewEndpoint.isEmpty || reviewModel.isEmpty)) {
+          throw const FormatException(
+            'Enter the second agent endpoint and model ID, or turn off collaboration.',
           );
         }
         await Future.wait([
@@ -308,6 +443,16 @@ class _AgentHomePageState extends State<AgentHomePage> {
             key: '${dialogProvider.storageKey}_api_key',
             value: key,
           ),
+          _storage.write(key: 'review_endpoint', value: reviewEndpoint),
+          _storage.write(key: 'review_model', value: reviewModel),
+          _storage.write(
+            key: 'review_api_key',
+            value: reviewKeyController.text.trim(),
+          ),
+          _storage.write(
+            key: 'use_collaborator',
+            value: enableCollaborator.toString(),
+          ),
         ]);
         if (!mounted) return;
         setState(() {
@@ -315,6 +460,10 @@ class _AgentHomePageState extends State<AgentHomePage> {
           _model = model;
           _apiKey = key;
           _provider = dialogProvider;
+          _reviewEndpoint = reviewEndpoint;
+          _reviewModel = reviewModel;
+          _reviewApiKey = reviewKeyController.text.trim();
+          _useCollaborator = enableCollaborator;
           _error = null;
         });
       } catch (error) {
@@ -324,6 +473,21 @@ class _AgentHomePageState extends State<AgentHomePage> {
     endpointController.dispose();
     modelController.dispose();
     keyController.dispose();
+    reviewEndpointController.dispose();
+    reviewModelController.dispose();
+    reviewKeyController.dispose();
+  }
+
+  Future<void> _openProviderAccess(String url) async {
+    try {
+      final opened = await launchUrl(
+        Uri.parse(url),
+        mode: LaunchMode.externalApplication,
+      );
+      if (!opened) throw StateError('The link could not be opened.');
+    } catch (error) {
+      _showError('Could not open provider access link: $error');
+    }
   }
 
   Future<void> _chooseWorkspace() async {
@@ -448,7 +612,7 @@ class _AgentHomePageState extends State<AgentHomePage> {
       final memoryContext = _useSavedMemory
           ? await _learningStore.relevantContext(task)
           : '';
-      final reply = await _agent.request(
+      var reply = await _agent.request(
         endpoint: useLocal ? _localRuntime.endpoint! : _endpoint,
         model: useLocal ? 'local-finetuned' : _model,
         apiKey: useLocal ? _localRuntime.token! : _apiKey,
@@ -458,7 +622,35 @@ class _AgentHomePageState extends State<AgentHomePage> {
         memoryContext: memoryContext,
       );
       if (!mounted) return;
-      setState(() => _messages.add(_ChatMessage('Agent', reply.message)));
+      final firstAgentReply = reply;
+      var collaboratorMessage = '';
+      if (_useCollaborator) {
+        try {
+          final reviewed = await _agent.collaborate(
+            endpoint: _reviewEndpoint,
+            model: _reviewModel,
+            apiKey: _reviewApiKey,
+            task: task,
+            files: Map.unmodifiable(_workspaceFiles),
+            draft: reply,
+          );
+          reply = reviewed;
+          collaboratorMessage = reviewed.message;
+        } catch (error) {
+          _showError(
+            'The first agent completed, but the second-agent review failed: $error',
+          );
+        }
+      }
+      if (!mounted) return;
+      setState(() {
+        _messages.add(_ChatMessage('Agent', firstAgentReply.message));
+        if (collaboratorMessage.isNotEmpty) {
+          _messages.add(
+            _ChatMessage('Collaborating Agent', collaboratorMessage),
+          );
+        }
+      });
       var approvedChanges = <String, String>{};
       if (reply.changes.isNotEmpty && await _confirmChanges(reply)) {
         await _applyChanges(reply.changes);
@@ -750,12 +942,13 @@ class _AgentHomePageState extends State<AgentHomePage> {
       'Train or fine-tune',
       'On-demand research',
       'Coding agent',
+      'AI conversations',
     ];
     return Scaffold(
       appBar: AppBar(
         title: Text(titles[_selectedPage]),
         actions: [
-          if (_selectedPage == 3)
+          if (_selectedPage == 3 || _selectedPage == 4)
             IconButton(
               tooltip: 'Model settings',
               onPressed: _busy ? null : _configure,
@@ -770,6 +963,9 @@ class _AgentHomePageState extends State<AgentHomePage> {
             store: _learningStore,
             useSavedMemory: _useSavedMemory,
             onUseSavedMemoryChanged: _setUseSavedMemory,
+            memoryRoot: _memoryRoot,
+            memorySubfolder: _memorySubfolder,
+            onMemoryLocationChanged: _setMemoryLocation,
           ),
           TrainingPage(
             store: _learningStore,
@@ -781,6 +977,17 @@ class _AgentHomePageState extends State<AgentHomePage> {
             onResearch: _researchSources,
           ),
           _buildCodingPage(),
+          AiConversationPage(
+            client: _agent,
+            store: _learningStore,
+            primaryEndpoint: _endpoint,
+            primaryModel: _model,
+            primaryApiKey: _apiKey,
+            primaryProvider: _provider,
+            secondaryEndpoint: _reviewEndpoint,
+            secondaryModel: _reviewModel,
+            secondaryApiKey: _reviewApiKey,
+          ),
         ],
       ),
       bottomNavigationBar: NavigationBar(
@@ -807,6 +1014,10 @@ class _AgentHomePageState extends State<AgentHomePage> {
           NavigationDestination(
             icon: Icon(Icons.code),
             label: 'Code',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.forum_outlined),
+            label: 'AI chat',
           ),
         ],
       ),

@@ -80,8 +80,9 @@ class _TrainingPageState extends State<TrainingPage> {
         _records = records
             .where(
               (record) =>
-                  record.kind == 'coding' &&
-                  record.approvedChanges.isNotEmpty,
+                  record.kind == 'training' ||
+                  (record.kind == 'coding' &&
+                      record.approvedChanges.isNotEmpty),
             )
             .toList();
         _selectedIds.removeWhere(
@@ -155,6 +156,65 @@ class _TrainingPageState extends State<TrainingPage> {
       }
     } catch (error) {
       _showError('Could not export the training dataset: $error');
+    }
+  }
+
+  Future<void> _importTrainingFiles() async {
+    try {
+      final result = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['txt', 'md', 'json', 'jsonl'],
+        allowMultiple: true,
+        dialogTitle: 'Import coding references or AI training exports',
+      );
+      if (result.isEmpty) return;
+      if (result.length > 50) {
+        throw const FormatException('Choose no more than 50 files at once.');
+      }
+      final contents = <String, String>{};
+      var totalBytes = 0;
+      for (final picked in result) {
+        final size = await picked.length();
+        if (size == null) {
+          throw FormatException(
+            'Could not determine the size of "${picked.name}".',
+          );
+        }
+        if (size > 2 * 1024 * 1024) {
+          throw FormatException(
+            '"${picked.name}" exceeds the 2 MiB per-file import limit.',
+          );
+        }
+        totalBytes += size;
+        if (totalBytes > 16 * 1024 * 1024) {
+          throw const FormatException(
+            'The selected files exceed the 16 MiB total import limit.',
+          );
+        }
+        final bytes = await picked.readAsBytes();
+        contents[_uniqueFileName(picked.name, contents.keys)] = utf8.decode(
+          bytes,
+        );
+      }
+      final importedIds = await widget.store.importTrainingFiles(contents);
+      if (!mounted) return;
+      setState(() => _error = null);
+      await _loadRecords();
+      if (mounted) {
+        setState(() {
+          _selectedIds.addAll(importedIds);
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Imported ${contents.length} file(s). Text and Markdown are '
+              'searchable memory; AI exports are training examples.',
+            ),
+          ),
+        );
+      }
+    } catch (error) {
+      _showError('Could not import coding examples: $error');
     }
   }
 
@@ -457,6 +517,18 @@ class _TrainingPageState extends State<TrainingPage> {
     if (mounted) setState(() => _error = message);
   }
 
+  static String _uniqueFileName(String name, Iterable<String> existing) {
+    if (!existing.contains(name)) return name;
+    final dot = name.lastIndexOf('.');
+    final stem = dot <= 0 ? name : name.substring(0, dot);
+    final extension = dot <= 0 ? '' : name.substring(dot);
+    var index = 2;
+    while (existing.contains('$stem-$index$extension')) {
+      index++;
+    }
+    return '$stem-$index$extension';
+  }
+
   @override
   Widget build(BuildContext context) {
     final canTrain = Platform.isWindows;
@@ -466,9 +538,9 @@ class _TrainingPageState extends State<TrainingPage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const Text(
-            'Choose approved coding examples, then create a local LoRA adapter. '
-            'The selected examples and model files are not uploaded for training. '
-            'Export a GGUF to use compatible models in other tools.',
+            'Import TXT/Markdown as searchable coding memory or import AI conversation '
+            'exports as training examples. Train a local LoRA adapter from selected '
+            'examples; model files and training data are not uploaded.',
           ),
           if (_error != null)
             Padding(
@@ -524,7 +596,7 @@ class _TrainingPageState extends State<TrainingPage> {
           Row(
             children: [
               Text(
-                '${_selectedIds.length} selected / ${_records.length} approved examples',
+                '${_selectedIds.length} selected / ${_records.length} examples',
               ),
               const Spacer(),
               TextButton(
@@ -553,7 +625,7 @@ class _TrainingPageState extends State<TrainingPage> {
                 : _records.isEmpty
                 ? const Center(
                     child: Text(
-                      'Approved code edits will appear here as training examples.',
+                      'Import AI conversation exports or approve code edits to build training examples.',
                     ),
                   )
                 : ListView.builder(
@@ -571,9 +643,13 @@ class _TrainingPageState extends State<TrainingPage> {
                                   _selectedIds.remove(record.id);
                                 }
                               }),
-                        title: Text(record.prompt, maxLines: 2, overflow: TextOverflow.ellipsis),
+                        title: Text(
+                          record.prompt,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                         subtitle: Text(
-                          '${record.approvedChanges.keys.join(', ')} · '
+                          '${record.kind == 'training' ? 'Imported AI example' : record.approvedChanges.keys.join(', ')} · '
                           '${record.createdAt.toLocal()}',
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
@@ -586,6 +662,10 @@ class _TrainingPageState extends State<TrainingPage> {
             spacing: 8,
             runSpacing: 8,
             children: [
+              OutlinedButton(
+                onPressed: _training || _exporting ? null : _importTrainingFiles,
+                child: const Text('Import TXT / AI export'),
+              ),
               OutlinedButton(
                 onPressed: _selectedIds.isEmpty ? null : _exportDataset,
                 child: const Text('Export selected dataset'),

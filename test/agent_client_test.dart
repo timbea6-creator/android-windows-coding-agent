@@ -60,6 +60,175 @@ void main() {
     );
   }
 
+  test('coding request asks for focused repository-aware work', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final received = Completer<Map<String, dynamic>>();
+    server.listen((request) async {
+      received.complete(
+        jsonDecode(await utf8.decoder.bind(request).join())
+            as Map<String, dynamic>,
+      );
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {
+                'content': '{"message":"No edits needed.","changes":[]}',
+              },
+            },
+          ],
+        }),
+      );
+      await request.response.close();
+    });
+    final client = HttpClient();
+
+    try {
+      final result = await AgentClient(httpClient: client).request(
+        endpoint: 'http://127.0.0.1:${server.port}/v1',
+        model: 'test-model',
+        apiKey: 'test-key',
+        task: 'Fix the edge case.',
+        files: const {'lib/example.dart': 'void main() {}'},
+      );
+      final payload = await received.future;
+      final messages = payload['messages'] as List<dynamic>;
+      final system = (messages.first as Map<String, dynamic>)['content'] as String;
+
+      expect(result.changes, isEmpty);
+      expect(system, contains('inspect the relevant supplied files'));
+      expect(system, contains('smallest complete change'));
+      expect(system, contains('focused tests'));
+      expect(system, contains('diagnose root causes'));
+      expect(system, contains('type-safe, readable code'));
+      expect(system, contains('Consider security'));
+      expect(system, contains('Never claim that you ran a test'));
+      expect(system, contains('complete replacement contents'));
+    } finally {
+      client.close(force: true);
+      await server.close(force: true);
+    }
+  });
+
+  test('conversation sends prior turns to the selected AI endpoint', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final received = Completer<Map<String, dynamic>>();
+    server.listen((request) async {
+      received.complete(
+        jsonDecode(await utf8.decoder.bind(request).join())
+            as Map<String, dynamic>,
+      );
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {'content': 'Use a focused regression test.'},
+            },
+          ],
+        }),
+      );
+      await request.response.close();
+    });
+    final client = HttpClient();
+
+    try {
+      final response = await AgentClient(httpClient: client).converse(
+        endpoint: 'http://127.0.0.1:${server.port}/v1',
+        model: 'my-custom-llm',
+        apiKey: 'test-key',
+        provider: ModelProvider.custom,
+        messages: const [
+          {'role': 'user', 'content': 'How should I fix this bug?'},
+          {'role': 'assistant', 'content': 'Inspect the null case.'},
+          {'role': 'user', 'content': 'What test should I add?'},
+        ],
+      );
+      final payload = await received.future;
+      final messages = payload['messages'] as List<dynamic>;
+
+      expect(response, 'Use a focused regression test.');
+      expect(payload['model'], 'my-custom-llm');
+      expect(messages, hasLength(4));
+      expect(
+        (messages[1] as Map<String, dynamic>)['content'],
+        'How should I fix this bug?',
+      );
+      expect(
+        (messages[2] as Map<String, dynamic>)['role'],
+        'assistant',
+      );
+      expect(
+        (messages.last as Map<String, dynamic>)['content'],
+        'What test should I add?',
+      );
+    } finally {
+      client.close(force: true);
+      await server.close(force: true);
+    }
+  });
+
+  test('sends a first-agent draft to a compatible collaborating agent', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final received = Completer<Map<String, dynamic>>();
+    server.listen((request) async {
+      received.complete(
+        jsonDecode(await utf8.decoder.bind(request).join())
+            as Map<String, dynamic>,
+      );
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {
+                'content': jsonEncode({
+                  'message': 'Added the missing edge case.',
+                  'changes': [
+                    {'path': 'lib/code.dart', 'content': 'final value = 1;'},
+                  ],
+                }),
+              },
+            },
+          ],
+        }),
+      );
+      await request.response.close();
+    });
+    final client = HttpClient();
+
+    try {
+      final result = await AgentClient(httpClient: client).collaborate(
+        endpoint: 'http://127.0.0.1:${server.port}/v1',
+        model: 'reviewer-model',
+        apiKey: '',
+        task: 'Handle null input.',
+        files: const {'lib/code.dart': 'final value = input;'},
+        draft: const AgentReply(
+          message: 'Updated the input handling.',
+          changes: [
+            AgentChange(path: 'lib/code.dart', content: 'final value = input;'),
+          ],
+        ),
+      );
+      final payload = await received.future;
+      final messages = payload['messages'] as List<dynamic>;
+      final userContent = jsonDecode(
+        (messages.last as Map<String, dynamic>)['content'] as String,
+      ) as Map<String, dynamic>;
+
+      expect(result.message, 'Added the missing edge case.');
+      expect(result.changes.single.path, 'lib/code.dart');
+      expect(payload['model'], 'reviewer-model');
+      expect(userContent['task'], 'Handle null input.');
+      expect(userContent['first_agent_draft'], isA<Map<String, dynamic>>());
+    } finally {
+      client.close(force: true);
+      await server.close(force: true);
+    }
+  });
+
   test('uses the Anthropic Messages API for Claude requests', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final requestReceived = Completer<Map<String, Object?>>();

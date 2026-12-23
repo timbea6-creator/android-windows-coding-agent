@@ -78,8 +78,88 @@ class LearningRecord {
 
 class LearningStore extends ChangeNotifier {
   File? _file;
+  String? _memoryRoot;
+  String _memorySubfolder = '';
   List<LearningRecord>? _cache;
   Future<void> _mutationQueue = Future<void>.value();
+
+  String? get memoryRoot => _memoryRoot;
+  String get memorySubfolder => _memorySubfolder;
+
+  Future<void> setMemoryLocation({
+    required String rootPath,
+    required String subfolder,
+    bool copyCurrentMemory = false,
+  }) => _serialize(() async {
+    final normalizedRoot = Directory(rootPath).absolute.path;
+    final parts = _validateSubfolder(subfolder);
+    final previousRoot = _memoryRoot;
+    final previousSubfolder = _memorySubfolder;
+    final previousFile = _file;
+    final previousCache = _cache;
+    final oldRecords = (await load()).toList();
+    try {
+      _memoryRoot = normalizedRoot;
+      _memorySubfolder = parts.join(Platform.pathSeparator);
+      _file = null;
+      _cache = null;
+      final target = await _learningFile();
+      if (!await target.exists() && copyCurrentMemory) {
+        await _save(oldRecords);
+      } else {
+        await load();
+      }
+    } catch (_) {
+      _memoryRoot = previousRoot;
+      _memorySubfolder = previousSubfolder;
+      _file = previousFile;
+      _cache = previousCache;
+      rethrow;
+    }
+    notifyListeners();
+  });
+
+  Future<List<String>> listMemoryFolders() async {
+    final root = _memoryRoot;
+    if (root == null) return const [];
+    final folders = <String>[];
+    final pending = <(Directory, String)>[(Directory(root), '')];
+    while (pending.isNotEmpty) {
+      final (directory, relative) = pending.removeLast();
+      await for (final entity in directory.list(followLinks: false)) {
+        if (entity is! Directory) continue;
+        final name = entity.uri.pathSegments.isEmpty
+            ? ''
+            : Uri.decodeComponent(entity.uri.pathSegments.last);
+        if (name.isEmpty || name.startsWith('.')) continue;
+        final child = relative.isEmpty
+            ? name
+            : '$relative${Platform.pathSeparator}$name';
+        folders.add(child);
+        pending.add((entity, child));
+      }
+    }
+    folders.sort();
+    return folders;
+  }
+
+  Future<String> createMemorySubfolder(String name) async {
+    final root = _memoryRoot;
+    if (root == null) {
+      throw StateError('Choose a memory folder before creating subfolders.');
+    }
+    final parts = _validateSubfolder(name);
+    final path = [
+      root,
+      ...parts,
+    ].join(Platform.pathSeparator);
+    await Directory(path).create(recursive: true);
+    final relative = parts.join(Platform.pathSeparator);
+    if (!await listMemoryFolders().then((folders) => folders.contains(relative))) {
+      throw FileSystemException('The memory subfolder was not created.', path);
+    }
+    return relative;
+  }
 
   Future<List<LearningRecord>> load() async {
     if (_cache != null) return List.unmodifiable(_cache!);
@@ -104,6 +184,230 @@ class LearningStore extends ChangeNotifier {
     final records = (await load()).toList()..insert(0, record);
     await _save(records);
   });
+
+  Future<void> importMemoryJson(String contents) => _serialize(() async {
+    final decoded = jsonDecode(contents);
+    if (decoded is! List) {
+      throw const FormatException('A memory file must contain a JSON list.');
+    }
+    final imported = decoded.map((item) {
+      if (item is! Map<String, dynamic>) {
+        throw const FormatException('A memory item must be a JSON object.');
+      }
+      return LearningRecord.fromJson(item);
+    }).toList();
+    final records = (await load()).toList();
+    final existingIds = records.map((record) => record.id).toSet();
+    records.insertAll(
+      0,
+      imported.where((record) => existingIds.add(record.id)),
+    );
+    await _save(records);
+  });
+
+  Future<String> exportMemoryJson() async {
+    final records = await load();
+    return const JsonEncoder.withIndent(
+      '  ',
+    ).convert(records.map((record) => record.toJson()).toList());
+  }
+
+  Future<List<String>> importTrainingFiles(Map<String, String> files) async {
+    var importedIds = <String>[];
+    await _serialize(() async {
+      final imported = parseTrainingFiles(files);
+      if (imported.isEmpty) {
+        throw const FormatException(
+          'No supported training examples were found.',
+        );
+      }
+      final records = (await load()).toList();
+      final existingIds = records.map((record) => record.id).toSet();
+      final newRecords = imported
+          .where((record) => existingIds.add(record.id))
+          .toList();
+      importedIds = newRecords.map((record) => record.id).toList();
+      records.insertAll(0, newRecords);
+      await _save(records);
+    });
+    return importedIds;
+  }
+
+  static List<LearningRecord> parseTrainingFiles(
+    Map<String, String> files, {
+    DateTime? now,
+  }) {
+    final timestamp = now ?? DateTime.now();
+    var index = 0;
+    final imported = <LearningRecord>[];
+    String id() => '${timestamp.microsecondsSinceEpoch}-${index++}';
+
+    for (final entry in files.entries) {
+      final name = entry.key.split(RegExp(r'[/\\]')).last;
+      final extension = name.contains('.')
+          ? name.substring(name.lastIndexOf('.')).toLowerCase()
+          : '';
+      if (extension == '.txt' || extension == '.md') {
+        final content = entry.value.trim();
+        if (content.isEmpty) {
+          throw FormatException('The reference file "$name" is empty.');
+        }
+        imported.add(
+          LearningRecord(
+            id: id(),
+            kind: 'reference',
+            createdAt: timestamp,
+            prompt: 'Coding reference: $name',
+            response: content,
+            sources: [
+              {'title': name, 'type': 'imported file'},
+            ],
+          ),
+        );
+        continue;
+      }
+      if (extension != '.json' && extension != '.jsonl') {
+        throw FormatException(
+          'Unsupported training file "$name". Choose .txt, .md, .json, or .jsonl.',
+        );
+      }
+
+      final decodedRows = <dynamic>[];
+      if (extension == '.jsonl') {
+        final lines = entry.value.split('\n');
+        for (var lineNumber = 0; lineNumber < lines.length; lineNumber++) {
+          final line = lines[lineNumber].trim();
+          if (line.isEmpty) continue;
+          try {
+            decodedRows.add(jsonDecode(line));
+          } on FormatException catch (error) {
+            throw FormatException(
+              'Invalid JSONL in "$name" at line ${lineNumber + 1}: ${error.message}',
+            );
+          }
+        }
+      } else {
+        final decoded = jsonDecode(entry.value);
+        decodedRows.addAll(decoded is List ? decoded : [decoded]);
+      }
+
+      for (final row in decodedRows) {
+        final pair = _trainingPair(row);
+        if (pair == null) {
+          throw FormatException(
+            'Could not find a user/assistant example in "$name". '
+            'Supported formats include OpenAI chat messages, ChatGPT mapping, '
+            'ShareGPT, instruction/input/output, and prompt/completion.',
+          );
+        }
+        imported.add(
+          LearningRecord(
+            id: id(),
+            kind: 'training',
+            createdAt: timestamp,
+            prompt: pair.$1,
+            response: pair.$2,
+            sources: [
+              {'title': name, 'type': 'imported training data'},
+            ],
+          ),
+        );
+      }
+    }
+    return imported;
+  }
+
+  static (String, String)? _trainingPair(dynamic row) {
+    if (row is! Map) return null;
+    String? text(dynamic value) {
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+      if (value is List) {
+        final parts = value
+            .map((part) {
+              if (part is String) return part;
+              if (part is Map) return part['text'];
+              return null;
+            })
+            .whereType<String>()
+            .where((part) => part.trim().isNotEmpty);
+        final joined = parts.join('\n');
+        return joined.isEmpty ? null : joined;
+      }
+      return null;
+    }
+
+    final messages = row['messages'];
+    if (messages is List) {
+      final prompt = messages
+          .whereType<Map>()
+          .where((message) => message['role'] == 'user')
+          .map((message) => text(message['content']))
+          .whereType<String>()
+          .join('\n');
+      final response = messages
+          .whereType<Map>()
+          .where((message) => message['role'] == 'assistant')
+          .map((message) => text(message['content']))
+          .whereType<String>()
+          .join('\n');
+      if (prompt.isNotEmpty && response.isNotEmpty) return (prompt, response);
+    }
+
+    final mapping = row['mapping'];
+    if (mapping is Map) {
+      final mappedMessages = mapping.values
+          .whereType<Map>()
+          .map((node) => node['message'])
+          .whereType<Map>();
+      final prompt = mappedMessages
+          .where((message) => (message['author'] as Map?)?['role'] == 'user')
+          .map((message) => text((message['content'] as Map?)?['parts']))
+          .whereType<String>()
+          .join('\n');
+      final response = mappedMessages
+          .where(
+            (message) => (message['author'] as Map?)?['role'] == 'assistant',
+          )
+          .map((message) => text((message['content'] as Map?)?['parts']))
+          .whereType<String>()
+          .join('\n');
+      if (prompt.isNotEmpty && response.isNotEmpty) return (prompt, response);
+    }
+
+    final conversations = row['conversations'];
+    if (conversations is List) {
+      final prompt = conversations
+          .whereType<Map>()
+          .where((message) => {'human', 'user'}.contains(message['from']))
+          .map((message) => text(message['value']))
+          .whereType<String>()
+          .join('\n');
+      final response = conversations
+          .whereType<Map>()
+          .where((message) => {'gpt', 'assistant'}.contains(message['from']))
+          .map((message) => text(message['value']))
+          .whereType<String>()
+          .join('\n');
+      if (prompt.isNotEmpty && response.isNotEmpty) return (prompt, response);
+    }
+
+    final instruction = text(row['instruction']);
+    final input = text(row['input']);
+    final output = text(row['output']);
+    if (instruction != null && output != null) {
+      return ('${instruction}${input == null ? '' : '\n\n$input'}', output);
+    }
+    final prompt =
+        text(row['prompt']) ??
+        text(row['question']) ??
+        text(row['input_text']);
+    final completion =
+        text(row['completion']) ??
+        text(row['answer']) ??
+        text(row['target_text']);
+    if (prompt != null && completion != null) return (prompt, completion);
+    return null;
+  }
 
   Future<void> remove(String id) => _serialize(() async {
     final records = (await load()).where((record) => record.id != id).toList();
@@ -169,8 +473,9 @@ class LearningStore extends ChangeNotifier {
     final examples = (await load())
         .where(
           (record) =>
-              record.kind == 'coding' &&
-              record.approvedChanges.isNotEmpty &&
+              (record.kind == 'training' ||
+                  (record.kind == 'coding' &&
+                      record.approvedChanges.isNotEmpty)) &&
               selected.contains(record.id),
         )
         .map((record) => jsonEncode(record.toFineTuningExample()));
@@ -196,8 +501,37 @@ class LearningStore extends ChangeNotifier {
 
   Future<File> _learningFile() async {
     if (_file != null) return _file!;
-    final directory = await getApplicationSupportDirectory();
-    _file = File('${directory.path}${Platform.pathSeparator}learning-memory.json');
+    final root = _memoryRoot;
+    final subfolder = _memorySubfolder;
+    final directory = root == null
+        ? await getApplicationSupportDirectory()
+        : Directory(
+            subfolder.isEmpty
+                ? root
+                : '$root${Platform.pathSeparator}$subfolder',
+          );
+    if (root != null) await directory.create(recursive: true);
+    _file = File(
+      '${directory.path}${Platform.pathSeparator}learning-memory.json',
+    );
     return _file!;
+  }
+
+  static List<String> _validateSubfolder(String subfolder) {
+    final trimmed = subfolder.trim();
+    if (trimmed.isEmpty) return const [];
+    final parts = trimmed.split(RegExp(r'[/\\]'));
+    for (final part in parts) {
+      if (part.isEmpty ||
+          part == '.' ||
+          part == '..' ||
+          part.contains(':') ||
+          part.contains(RegExp(r'[\x00-\x1f]'))) {
+        throw const FormatException(
+          'Use folder names without empty, dot, or parent path segments.',
+        );
+      }
+    }
+    return parts;
   }
 }
