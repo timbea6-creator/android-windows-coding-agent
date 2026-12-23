@@ -3,8 +3,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'agent_client.dart';
 
@@ -497,19 +497,29 @@ class _AgentHomePageState extends State<AgentHomePage> {
       _error = null;
     });
     try {
-      final result = await Process.run(
+      final process = await Process.start(
         'powershell.exe',
         ['-NoProfile', '-NonInteractive', '-Command', command],
         workingDirectory: root,
         runInShell: false,
-        stdoutEncoding: utf8,
-        stderrEncoding: utf8,
-        timeout: const Duration(minutes: 2),
       );
+      final stdout = _readProcessOutput(process.stdout);
+      final stderr = _readProcessOutput(process.stderr);
+      var timedOut = false;
+      final exitCode = await process.exitCode.timeout(
+        const Duration(minutes: 2),
+        onTimeout: () async {
+          timedOut = true;
+          process.kill();
+          return process.exitCode;
+        },
+      );
+      final output = await Future.wait([stdout, stderr]);
       if (!mounted) return;
       setState(
         () => _commandOutput =
-            'Exit code: ${result.exitCode}\n${result.stdout}${result.stderr}'
+            '${timedOut ? 'Timed out after two minutes.\n' : ''}'
+                    'Exit code: $exitCode\n\nSTDOUT:\n${output[0]}\n\nSTDERR:\n${output[1]}'
                 .trim(),
       );
     } catch (error) {
@@ -521,6 +531,23 @@ class _AgentHomePageState extends State<AgentHomePage> {
 
   void _showError(String message) {
     if (mounted) setState(() => _error = message);
+  }
+
+  Future<String> _readProcessOutput(Stream<List<int>> stream) async {
+    const maxOutputBytes = 512 * 1024;
+    final output = BytesBuilder(copy: false);
+    var truncated = false;
+    await for (final chunk in stream) {
+      final remaining = maxOutputBytes - output.length;
+      if (remaining > 0) {
+        output.add(
+          chunk.length > remaining ? chunk.sublist(0, remaining) : chunk,
+        );
+      }
+      if (chunk.length > remaining) truncated = true;
+    }
+    final text = utf8.decode(output.takeBytes(), allowMalformed: true);
+    return truncated ? '$text\n[output truncated]' : text;
   }
 
   @override

@@ -23,7 +23,7 @@ before applying it.
 
 ## Build
 
-Install Flutter 3.41 or newer (Dart 3.11+), then generate the native platform
+Install Flutter 3.47 or newer (Dart 3.13+), then generate the native platform
 projects and fetch dependencies:
 
 ```sh
