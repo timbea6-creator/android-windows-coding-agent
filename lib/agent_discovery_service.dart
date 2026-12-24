@@ -87,13 +87,13 @@ class AgentDiscoveryService {
     final localEndpoints = await Future.wait(
       _localEndpoints.map(_probeLocalEndpoint),
     );
-    for (final endpoint in localEndpoints.where((agent) => agent.apiAvailable)) {
+    for (final endpoint in localEndpoints) {
       final existingIndex = agents.indexWhere(
         (agent) => agent.name.toLowerCase() == endpoint.name.toLowerCase(),
       );
       if (existingIndex < 0) {
         agents.add(endpoint);
-      } else {
+      } else if (endpoint.apiAvailable) {
         final existing = agents[existingIndex];
         agents[existingIndex] = DiscoveredAgent(
           name: existing.name,

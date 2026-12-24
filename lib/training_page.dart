@@ -6,6 +6,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'learning_store.dart';
 import 'local_model_runtime.dart';
@@ -15,12 +16,14 @@ class TrainingPage extends StatefulWidget {
     required this.store,
     required this.runtime,
     required this.onRuntimeChanged,
+    required this.initialModelPath,
     super.key,
   });
 
   final LearningStore store;
   final LocalModelRuntime runtime;
   final ValueChanged<bool> onRuntimeChanged;
+  final String? initialModelPath;
 
   @override
   State<TrainingPage> createState() => _TrainingPageState();
@@ -54,6 +57,10 @@ class _TrainingPageState extends State<TrainingPage> {
   @override
   void didUpdateWidget(covariant TrainingPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialModelPath != widget.initialModelPath &&
+        widget.initialModelPath != null) {
+      _modelPath = widget.initialModelPath;
+    }
     if (oldWidget.store != widget.store) {
       oldWidget.store.removeListener(_loadRecords);
       widget.store.addListener(_loadRecords);
@@ -515,6 +522,18 @@ class _TrainingPageState extends State<TrainingPage> {
     if (mounted) setState(() => _error = message);
   }
 
+  Future<void> _openModelPage(String url) async {
+    try {
+      final opened = await launchUrl(
+        Uri.parse(url),
+        mode: LaunchMode.externalApplication,
+      );
+      if (!opened) _showError('Could not open the Hugging Face model page.');
+    } catch (error) {
+      _showError('Could not open the Hugging Face model page: $error');
+    }
+  }
+
   static String _uniqueFileName(String name, Iterable<String> existing) {
     if (!existing.contains(name)) return name;
     final dot = name.lastIndexOf('.');
@@ -539,6 +558,46 @@ class _TrainingPageState extends State<TrainingPage> {
             'Import TXT/Markdown as searchable coding memory or import AI conversation '
             'exports as training examples. Train a local LoRA adapter from selected '
             'examples; model files and training data are not uploaded.',
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'Download a compatible model from Hugging Face, then select its complete '
+            'local folder below. LoRA training creates an adapter for that base model, '
+            'not a new standalone set of model weights.',
+          ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              TextButton.icon(
+                onPressed: () => _openModelPage(
+                  'https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct',
+                ),
+                icon: const Icon(Icons.open_in_new),
+                label: const Text('Qwen2.5-Coder 1.5B'),
+              ),
+              TextButton.icon(
+                onPressed: () => _openModelPage(
+                  'https://huggingface.co/Qwen/Qwen2.5-Coder-3B-Instruct',
+                ),
+                icon: const Icon(Icons.open_in_new),
+                label: const Text('Qwen2.5-Coder 3B'),
+              ),
+              TextButton.icon(
+                onPressed: () => _openModelPage(
+                  'https://huggingface.co/deepseek-ai/deepseek-coder-1.3b-instruct',
+                ),
+                icon: const Icon(Icons.open_in_new),
+                label: const Text('DeepSeek-Coder 1.3B'),
+              ),
+              TextButton.icon(
+                onPressed: () => _openModelPage(
+                  'https://huggingface.co/models?pipeline_tag=text-generation&sort=trending',
+                ),
+                icon: const Icon(Icons.search),
+                label: const Text('Browse more Hugging Face models'),
+              ),
+            ],
           ),
           if (_error != null)
             Padding(

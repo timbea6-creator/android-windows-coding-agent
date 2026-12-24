@@ -155,6 +155,7 @@ class AgentWorkspaceServer {
               apiKey: profile.apiKey,
               provider: profile.provider,
               messages: messages,
+              agentInstructions: profile.instructions,
             )
             .timeout(const Duration(minutes: 2));
         final userMessages = messages

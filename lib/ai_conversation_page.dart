@@ -121,6 +121,7 @@ class _AiConversationPageState extends State<AiConversationPage> {
           ...previousMessages,
           {'role': 'user', 'content': prompt},
         ],
+        agentInstructions: connection.instructions,
       );
       if (!mounted) return;
       setState(() {
@@ -215,7 +216,7 @@ class _AiConversationPageState extends State<AiConversationPage> {
               'Talk with a configured AI, then write the specific lesson you want '
               'the agent to remember. Lessons are saved only when you approve them; '
               'this does not train model weights. Connect up to ten models or local '
-              'inference endpoints in Connections.',
+              'inference endpoints plus the reserved defense-agent slot in Connections.',
               style: Theme.of(context).textTheme.bodySmall,
             ),
             Row(

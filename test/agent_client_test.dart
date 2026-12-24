@@ -47,9 +47,16 @@ void main() {
 
   test('custom local model endpoints do not require a bearer token', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    final received = Completer<String?>();
+    final received = Completer<({String? authorization, String system})>();
     server.listen((request) async {
-      received.complete(request.headers.value('authorization'));
+      final payload =
+          jsonDecode(await utf8.decoder.bind(request).join())
+              as Map<String, dynamic>;
+      final messages = payload['messages'] as List<dynamic>;
+      received.complete((
+        authorization: request.headers.value('authorization'),
+        system: (messages.first as Map<String, dynamic>)['content'] as String,
+      ));
       request.response.headers.contentType = ContentType.json;
       request.response.write(jsonEncode({'data': [{'id': 'local-model'}]}));
       await request.response.close();
@@ -99,9 +106,12 @@ void main() {
         messages: const [
           {'role': 'user', 'content': 'Hello'},
         ],
+        agentInstructions: 'Use brief answers.',
       );
 
-      expect(await received.future, isNull);
+      final request = await received.future;
+      expect(request.authorization, isNull);
+      expect(request.system, contains('Use brief answers.'));
       expect(response, 'Local reply');
     } finally {
       client.close(force: true);
@@ -194,6 +204,7 @@ void main() {
         apiKey: 'test-key',
         task: 'Fix the edge case.',
         files: const {'lib/example.dart': 'void main() {}'},
+        agentInstructions: 'Focus on readable tests.',
       );
       final payload = await received.future;
       final messages = payload['messages'] as List<dynamic>;
@@ -208,6 +219,7 @@ void main() {
       expect(system, contains('Consider security'));
       expect(system, contains('Never claim that you ran a test'));
       expect(system, contains('complete replacement contents'));
+      expect(system, contains('Focus on readable tests.'));
     } finally {
       client.close(force: true);
       await server.close(force: true);

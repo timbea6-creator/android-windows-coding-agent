@@ -12,6 +12,7 @@ class AiConnectionProfile {
     required this.endpoint,
     required this.model,
     required this.apiKey,
+    this.instructions = '',
   });
 
   final int slot;
@@ -20,6 +21,7 @@ class AiConnectionProfile {
   final String endpoint;
   final String model;
   final String apiKey;
+  final String instructions;
 
   bool get isConfigured =>
       endpoint.trim().isNotEmpty &&
@@ -33,6 +35,7 @@ class AiConnectionProfile {
     'endpoint': endpoint,
     'model': model,
     'apiKey': apiKey,
+    'instructions': instructions,
   };
 
   factory AiConnectionProfile.fromJson(Map<String, dynamic> json) {
@@ -41,13 +44,16 @@ class AiConnectionProfile {
     final endpoint = json['endpoint'];
     final model = json['model'];
     final apiKey = json['apiKey'];
+    final instructions = json['instructions'] ?? '';
     if (slot is! int ||
         slot < 1 ||
         slot > AiConnectionStore.slotCount ||
         name is! String ||
         endpoint is! String ||
         model is! String ||
-        apiKey is! String) {
+        apiKey is! String ||
+        instructions is! String ||
+        instructions.length > 4000) {
       throw const FormatException('An AI connection profile is invalid.');
     }
     return AiConnectionProfile(
@@ -57,6 +63,7 @@ class AiConnectionProfile {
       endpoint: endpoint,
       model: model,
       apiKey: apiKey,
+      instructions: instructions,
     );
   }
 }
@@ -65,7 +72,8 @@ class AiConnectionStore {
   AiConnectionStore({FlutterSecureStorage? storage})
     : _storage = storage ?? const FlutterSecureStorage();
 
-  static const slotCount = 10;
+  static const defenseAgentSlot = 11;
+  static const slotCount = defenseAgentSlot;
   static const _profilesKey = 'ai_connection_profiles';
   static const _activeSlotKey = 'ai_active_slot';
   static const _agentSlotKey = 'ai_agent_slot';
@@ -143,11 +151,18 @@ class AiConnectionStore {
     if (profiles.length != slotCount ||
         profiles.map((profile) => profile.slot).toSet().length != slotCount ||
         profiles.any((profile) => profile.slot < 1 || profile.slot > slotCount)) {
-      throw const FormatException('Exactly ten unique connection slots are required.');
+      throw const FormatException(
+        'Exactly eleven unique connection slots are required.',
+      );
     }
     for (final profile in profiles) {
       if (profile.name.trim().isEmpty) {
         throw const FormatException('Every connection slot needs a name.');
+      }
+      if (profile.instructions.length > 4000) {
+        throw const FormatException(
+          'Agent role instructions are limited to 4,000 characters.',
+        );
       }
       final hasAnySetting = profile.endpoint.isNotEmpty ||
           profile.model.isNotEmpty ||
@@ -237,10 +252,17 @@ class AiConnectionStore {
 
   static AiConnectionProfile _emptyProfile(int slot) => AiConnectionProfile(
     slot: slot,
-    name: 'Connection $slot',
+    name: slot == defenseAgentSlot
+        ? 'Device defense agent'
+        : 'Connection $slot',
     provider: ModelProvider.custom,
     endpoint: '',
     model: '',
     apiKey: '',
+    instructions: slot == defenseAgentSlot
+        ? 'Review security reports provided by the user and recommend defensive, '
+              'non-destructive next steps. Do not claim to scan devices, access '
+              'files, run commands, or verify findings.'
+        : '',
   );
 }

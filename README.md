@@ -40,12 +40,20 @@ buttons download only the selected platform installer.
 - Sends the selected workspace files and your prompt to the configured model
   endpoint. Do not select files you do not want to share with that provider.
 - Stores the endpoint, model name, and API key using platform secure storage.
-- **Connections** provides ten named model/inference slots, each with its own
+- **Connections** provides ten general named model/inference slots plus a
+  dedicated device-defense agent slot, each with its own
   API protocol, endpoint, model ID, and secure API key. OpenAI-compatible hosted
   providers and local inference servers can use the same endpoint protocol;
   Anthropic uses its Messages API. AI chat can switch among configured slots,
   and a separately selected slot can review coding drafts as a collaborating
-  agent.
+  agent. Give each slot reusable role instructions to create named agents.
+- The dedicated device-defense slot is prepared to review security reports you
+  provide and suggest defensive next steps. Device-wide security scanning is not
+  implemented.
+- **Agent team** runs two or three selected agents sequentially on a coding goal.
+  Each reviewer receives the prior draft; all selected agents receive the task
+  and loaded workspace files. The app asks before making provider requests, may
+  incur API charges, and requires your separate approval before applying code.
 - **AI chat** lets you hold a conversation with any configured slot. Edit the
   lesson text and explicitly save it to memory; saved lessons can inform coding
   requests when memory is enabled. Chat history stays in the current app session
@@ -68,12 +76,22 @@ buttons download only the selected platform installer.
   collaborating agents cannot start it. On Android, **Open with app** shares
   only the selected source file through the Android app chooser; the other app
   is responsible for interpreting or running it.
-- **Agent hub** can scan a fixed list of known AI apps and local inference API
-  endpoints on this device after you confirm. It does not scan the network or
-  project files. Detected local OpenAI-compatible model endpoints can be added
-  to Connections. Installed ChatGPT/Claude/Gemini apps are reported as installed
+- On startup, the app checks every configured connection using a model-list
+  request (not a chat prompt), reopens the last selected Windows workspace, and
+  reports connection or file-loading problems in Agent hub. Android pending
+  file saves are restored and validated; Android source files must be selected
+  again after reopening the app.
+- **Agent hub** automatically checks a fixed list of known AI apps and local
+  inference API endpoints on this device. It does not scan the network or project
+  files. Detected local OpenAI-compatible model endpoints and model IDs are shown
+  for review; confirm **Load found local models** before adding profiles to
+  Connections. Installed ChatGPT/Claude/Gemini apps are reported as installed
   apps only; they cannot be remotely controlled unless they expose a compatible
   API.
+- Startup model-folder discovery checks only the standard Hugging Face cache
+  and folders you explicitly add; it never scans the whole device. Review a
+  discovered model and confirm **Use model** before selecting its local folder
+  for training. The model stays on-device.
 - The Agent hub can start a token-protected OpenAI-compatible chat endpoint
   bound to loopback on this device. Agents with custom API endpoint settings can
   connect using the displayed URL and temporary key. It forwards chat to the
@@ -129,7 +147,9 @@ build and install the approved source changes separately.
   extracts page text or available YouTube captions, and sends the source text
   with your question to the selected model endpoint. A transcript can be pasted
   when a video has no available captions.
-- On Windows, select approved coding examples and a local Hugging Face model to
+- The Train page links to Hugging Face model cards for Qwen2.5-Coder and
+  DeepSeek-Coder. Download a compatible base model to the device, then select
+  its local folder. On Windows, select approved coding examples and a local model to
   train a LoRA adapter. Training and inference run locally; a GPU is recommended.
   Android can review examples and export a JSONL dataset, but cannot train or run
   the local model. Fine-tuning is limited to supported local Hugging Face

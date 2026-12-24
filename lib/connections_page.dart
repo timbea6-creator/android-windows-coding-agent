@@ -151,11 +151,14 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
         padding: const EdgeInsets.all(16),
         children: [
           Text(
-            'Configure up to ten model or inference endpoints. API keys are stored '
-            'with platform secure storage. OpenAI-compatible endpoints include '
-            'most hosted APIs and local inference servers; Anthropic uses its '
-            'Messages API. Select “Test connection / load models” to verify the '
-            'endpoint and retrieve model IDs.',
+            'Configure up to ten model/inference endpoints and give each slot '
+            'a name and reusable agent role. Slot 11 is reserved for a device '
+            'defense agent that can review reports you provide; device scanning '
+            'is not implemented yet. API keys are stored with platform '
+            'secure storage. OpenAI-compatible endpoints include most hosted APIs '
+            'and local inference servers; Anthropic uses its Messages API. Select '
+            '“Test connection / load models” to verify the endpoint and retrieve '
+            'model IDs. Use Agent team to run two or three configured agents in sequence.',
             style: Theme.of(context).textTheme.bodyMedium,
           ),
           const SizedBox(height: 8),
@@ -227,6 +230,17 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
                   TextField(
                     controller: form.model,
                     decoration: const InputDecoration(labelText: 'Model ID'),
+                  ),
+                  TextField(
+                    controller: form.instructions,
+                    decoration: const InputDecoration(
+                      labelText: 'Agent role and reusable instructions',
+                      hintText: 'For example: review for reliability and tests.',
+                      alignLabelWithHint: true,
+                    ),
+                    minLines: 2,
+                    maxLines: 5,
+                    maxLength: 4000,
                   ),
                   if (_modelsBySlot[form.slot]?.isNotEmpty ?? false)
                     DropdownButtonFormField<String>(
@@ -389,6 +403,7 @@ class _ConnectionForm {
       endpoint = TextEditingController(text: profile.endpoint),
       model = TextEditingController(text: profile.model),
       apiKey = TextEditingController(text: profile.apiKey),
+      instructions = TextEditingController(text: profile.instructions),
       provider = profile.provider;
 
   final int slot;
@@ -396,6 +411,7 @@ class _ConnectionForm {
   final TextEditingController endpoint;
   final TextEditingController model;
   final TextEditingController apiKey;
+  final TextEditingController instructions;
   ModelProvider provider;
 
   AiConnectionProfile toProfile() => AiConnectionProfile(
@@ -405,6 +421,7 @@ class _ConnectionForm {
     endpoint: endpoint.text.trim(),
     model: model.text.trim(),
     apiKey: apiKey.text.trim(),
+    instructions: instructions.text.trim(),
   );
 
   void dispose() {
@@ -412,5 +429,6 @@ class _ConnectionForm {
     endpoint.dispose();
     model.dispose();
     apiKey.dispose();
+    instructions.dispose();
   }
 }

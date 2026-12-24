@@ -14,9 +14,11 @@ import 'ai_connection.dart';
 import 'agent_client.dart';
 import 'agent_discovery_service.dart';
 import 'agent_hub_page.dart';
+import 'agent_team_page.dart';
 import 'code_execution_service.dart';
 import 'connections_page.dart';
 import 'learning_store.dart';
+import 'local_model_discovery_service.dart';
 import 'local_model_runtime.dart';
 import 'memory_page.dart';
 import 'python_ide_page.dart';
@@ -100,15 +102,23 @@ class _AgentHomePageState extends State<AgentHomePage> {
 
   final _storage = FlutterSecureStorage();
   final _agent = AgentClient();
+  final _agentDiscovery = AgentDiscoveryService();
   final _connectionStore = AiConnectionStore();
   final _codeExecution = CodeExecutionService();
   final _learningStore = LearningStore();
   final _localRuntime = LocalModelRuntime();
+  final _localModelDiscovery = LocalModelDiscoveryService();
   final _promptController = TextEditingController();
   final _commandController = TextEditingController();
   final _messages = <_ChatMessage>[];
   final _workspaceFiles = <String, String>{};
   final _changedFiles = <String>{};
+  final _connectionHealth = <int, String>{};
+  final _workspaceLoadIssues = <String>[];
+  List<DiscoveredAgent> _startupAgents = [];
+  List<String> _modelSearchRoots = [];
+  List<String> _localModelFolders = [];
+  List<String> _modelScanIssues = [];
 
   String _endpoint = 'https://api.openai.com/v1';
   String _model = 'gpt-4o-mini';
@@ -119,6 +129,9 @@ class _AgentHomePageState extends State<AgentHomePage> {
   ModelProvider _reviewProvider = ModelProvider.custom;
   ModelProvider _provider = ModelProvider.openAI;
   String? _workspaceRoot;
+  String? _workspaceRestoreStatus;
+  String? _startupDiscoveryError;
+  String? _pendingTrainingModelPath;
   String? _error;
   String? _commandOutput;
   String? _executionOutput;
@@ -131,6 +144,8 @@ class _AgentHomePageState extends State<AgentHomePage> {
   bool _memoryLocationMigrated = false;
   bool _hasWorkspace = false;
   bool _settingsLoaded = false;
+  bool _startupChecksRunning = false;
+  int _autoLoadedLocalModels = 0;
   int _selectedPage = 3;
   bool _busy = false;
 
@@ -164,6 +179,7 @@ class _AgentHomePageState extends State<AgentHomePage> {
         _storage.read(key: 'memory_root'),
         _storage.read(key: 'memory_subfolder'),
         _storage.read(key: 'memory_location_migrated'),
+        _storage.read(key: 'model_search_roots'),
       ]);
       final provider = ModelProvider.fromStorage(values[4]);
       final providerValues = await Future.wait([
@@ -197,6 +213,15 @@ class _AgentHomePageState extends State<AgentHomePage> {
         agent: reviewProfile,
         legacyCollaborationEnabled: values[8] == 'true',
       );
+      final searchRoots = <String>[];
+      if (values[12] != null && values[12]!.isNotEmpty) {
+        final decodedRoots = jsonDecode(values[12]!);
+        if (decodedRoots is! List ||
+            decodedRoots.any((root) => root is! String)) {
+          throw const FormatException('Saved model search folders are invalid.');
+        }
+        searchRoots.addAll(decodedRoots.cast<String>());
+      }
       final activeProfile = _connectionStore.activeProfile;
       final agentProfile = _connectionStore.agentProfile;
       final configuredMemoryRoot = values[9];
@@ -234,12 +259,16 @@ class _AgentHomePageState extends State<AgentHomePage> {
         _useCollaborator = _connectionStore.collaborationEnabled;
         _memoryRoot = memoryRoot;
         _memorySubfolder = memorySubfolder;
+        _modelSearchRoots = searchRoots;
         _settingsLoaded = true;
       });
       try {
         await _restorePendingAndroidChanges();
       } catch (error) {
         _showError('Could not restore pending Android file saves: $error');
+      }
+      if (Platform.isWindows) {
+        await _restoreLastWorkspace();
       }
       try {
         final records = await _learningStore.load();
@@ -256,9 +285,249 @@ class _AgentHomePageState extends State<AgentHomePage> {
       } catch (error) {
         _showError('Could not load saved coding history: $error');
       }
+      unawaited(_runStartupDiagnostics());
     } catch (error) {
       _showError('Could not read saved settings: $error');
     }
+  }
+
+  Future<void> _restoreLastWorkspace() async {
+    try {
+      final root = await _storage.read(key: 'last_workspace_path');
+      if (root == null || root.isEmpty) {
+        _workspaceRestoreStatus = 'No Windows workspace has been opened yet.';
+        return;
+      }
+      final issues = <String>[];
+      final files = await _readWorkspace(root, issues: issues);
+      if (!mounted) return;
+      setState(() {
+        _workspaceRoot = root;
+        _hasWorkspace = true;
+        _executionPath = _firstRunnableFile(files.keys);
+        _workspaceFiles
+          ..clear()
+          ..addAll(files);
+        _workspaceLoadIssues
+          ..clear()
+          ..addAll(issues);
+        _workspaceRestoreStatus = 'Restored ${files.length} files from $root.';
+      });
+    } on Exception catch (error) {
+      _workspaceRestoreStatus = 'Could not restore the last workspace: $error';
+    }
+  }
+
+  Future<void> _runStartupDiagnostics() async {
+    if (!mounted || !_settingsLoaded) return;
+    setState(() {
+      _startupChecksRunning = true;
+      _startupDiscoveryError = null;
+      _modelScanIssues = [];
+      _connectionHealth.clear();
+      _autoLoadedLocalModels = 0;
+    });
+    final profiles = _connectionStore.profiles
+        .where((profile) => profile.isConfigured)
+        .toList();
+    for (var start = 0; start < profiles.length; start += 3) {
+      final batch = profiles.skip(start).take(3);
+      final results = await Future.wait(
+        batch.map((profile) async {
+          try {
+            final models = await _agent.loadModels(
+              endpoint: profile.endpoint,
+              apiKey: profile.apiKey,
+              provider: profile.provider,
+              timeout: const Duration(seconds: 8),
+            );
+            final configuredModelAvailable = models.contains(profile.model);
+            return MapEntry(
+              profile.slot,
+              configuredModelAvailable
+                  ? 'Connected; configured model is available (${models.length} model(s)).'
+                  : 'Connected, but configured model "${profile.model}" was not listed.',
+            );
+          } catch (error) {
+            return MapEntry(profile.slot, 'Connection check failed: $error');
+          }
+        }),
+      );
+      if (!mounted) return;
+      setState(() {
+        for (final result in results) {
+          _connectionHealth[result.key] = result.value;
+        }
+      });
+    }
+
+    try {
+      final discovered = await _agentDiscovery.scan();
+      if (!mounted) return;
+      setState(() {
+        _startupAgents = discovered;
+      });
+    } catch (error) {
+      if (mounted) setState(() => _startupDiscoveryError = '$error');
+    }
+
+    try {
+      final localModels = await _localModelDiscovery.scan(
+        additionalRoots: _modelSearchRoots,
+      );
+      if (!mounted) return;
+      setState(() {
+        _localModelFolders = localModels;
+        _modelScanIssues = _localModelDiscovery.issues;
+      });
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          final priorError = _startupDiscoveryError;
+          _startupDiscoveryError = priorError == null
+              ? 'Local model scan failed: $error'
+              : '$priorError\nLocal model scan failed: $error';
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _startupChecksRunning = false);
+    }
+  }
+
+  Future<int> _registerDiscoveredModels(
+    List<DiscoveredAgent> discovered,
+  ) async {
+    final profiles = _connectionStore.profiles.toList();
+    var changed = false;
+    var loaded = 0;
+    for (final agent in discovered.where((agent) => agent.apiAvailable)) {
+      for (final model in agent.models) {
+        final duplicate = profiles.any(
+          (profile) =>
+              profile.provider == ModelProvider.custom &&
+              profile.endpoint == agent.endpoint &&
+              profile.model == model,
+        );
+        if (duplicate) continue;
+
+        final activeProfile = profiles[_connectionStore.activeSlot - 1];
+        int? targetSlot;
+        if (!activeProfile.isConfigured) {
+          targetSlot = activeProfile.slot;
+        } else {
+          for (final profile in profiles) {
+            if (!profile.isConfigured &&
+                profile.slot != AiConnectionStore.defenseAgentSlot &&
+                (!_connectionStore.collaborationEnabled ||
+                    profile.slot != _connectionStore.agentSlot)) {
+              targetSlot = profile.slot;
+              break;
+            }
+          }
+        }
+        if (targetSlot == null) break;
+
+        profiles[targetSlot - 1] = AiConnectionProfile(
+          slot: targetSlot,
+          name: '${agent.name}: $model',
+          provider: ModelProvider.custom,
+          endpoint: agent.endpoint!,
+          model: model,
+          apiKey: '',
+        );
+        changed = true;
+        loaded++;
+      }
+    }
+    if (changed) {
+      await _connectionStore.saveProfiles(profiles);
+      _refreshConnectionState();
+    }
+    if (mounted) setState(() => _autoLoadedLocalModels = loaded);
+    return loaded;
+  }
+
+  Future<void> _addModelSearchRoot() async {
+    if (!Platform.isWindows) {
+      throw UnsupportedError(
+        'Choose additional local model folders from Windows.',
+      );
+    }
+    final selected = await FilePicker.pickDirectory(
+      dialogTitle: 'Choose a folder to search for local models',
+    );
+    if (selected == null) return;
+    final root = selected.toFilePath();
+    if (!await Directory(root).exists()) {
+      throw FileSystemException('The selected model search folder is unavailable.', root);
+    }
+    final roots = [..._modelSearchRoots];
+    if (!roots.contains(root)) {
+      if (roots.length >= 20) {
+        throw const FormatException(
+          'You can add up to 20 local model search folders.',
+        );
+      }
+      roots.add(root);
+    }
+    await _storage.write(
+      key: 'model_search_roots',
+      value: jsonEncode(roots),
+    );
+    if (!mounted) return;
+    setState(() {
+      _modelSearchRoots = roots;
+      _startupChecksRunning = true;
+      _startupDiscoveryError = null;
+    });
+    try {
+      final found = await _localModelDiscovery.scan(additionalRoots: roots);
+      if (mounted) {
+        setState(() {
+          _localModelFolders = found;
+          _modelScanIssues = _localModelDiscovery.issues;
+        });
+      }
+    } catch (error) {
+      if (mounted) setState(() => _startupDiscoveryError = '$error');
+      rethrow;
+    } finally {
+      if (mounted) setState(() => _startupChecksRunning = false);
+    }
+  }
+
+  Future<void> _removeModelSearchRoot(String root) async {
+    final roots = _modelSearchRoots.where((path) => path != root).toList();
+    await _storage.write(
+      key: 'model_search_roots',
+      value: jsonEncode(roots),
+    );
+    if (!mounted) return;
+    setState(() {
+      _modelSearchRoots = roots;
+      _startupChecksRunning = true;
+    });
+    try {
+      final found = await _localModelDiscovery.scan(additionalRoots: roots);
+      if (mounted) {
+        setState(() {
+          _localModelFolders = found;
+          _modelScanIssues = _localModelDiscovery.issues;
+        });
+      }
+    } catch (error) {
+      if (mounted) setState(() => _startupDiscoveryError = '$error');
+      rethrow;
+    } finally {
+      if (mounted) setState(() => _startupChecksRunning = false);
+    }
+  }
+
+  void _selectDiscoveredLocalModel(String path) {
+    setState(() {
+      _pendingTrainingModelPath = path;
+      _selectedPage = 1;
+    });
   }
 
   Future<void> _setMemoryLocation(String root, String subfolder) async {
@@ -325,12 +594,18 @@ class _AgentHomePageState extends State<AgentHomePage> {
         );
         if (directoryUri == null) return;
         final root = directoryUri.toFilePath();
-        final files = await _readWorkspace(root);
+        final issues = <String>[];
+        final files = await _readWorkspace(root, issues: issues);
+        await _storage.write(key: 'last_workspace_path', value: root);
         if (!mounted) return;
         setState(() {
           _workspaceRoot = root;
           _hasWorkspace = true;
           _executionPath = _firstRunnableFile(files.keys);
+          _workspaceLoadIssues
+            ..clear()
+            ..addAll(issues);
+          _workspaceRestoreStatus = 'Loaded ${files.length} workspace files.';
           _workspaceFiles
             ..clear()
             ..addAll(files);
@@ -344,14 +619,25 @@ class _AgentHomePageState extends State<AgentHomePage> {
         );
         if (result.isEmpty) return;
         final files = <String, String>{};
+        final issues = <String>[];
+        if (result.length > _maxWorkspaceFiles) {
+          issues.add(
+            'Only the first $_maxWorkspaceFiles selected files were checked.',
+          );
+        }
         for (final picked in result.take(_maxWorkspaceFiles)) {
           final length = await picked.length();
-          if (length == null || length > _maxFileBytes) continue;
-          final bytes = await picked.readAsBytes();
+          if (length == null || length > _maxFileBytes) {
+            issues.add('${picked.name}: skipped (file is larger than 64 KiB).');
+            continue;
+          }
           try {
+            final bytes = await picked.readAsBytes();
             files[_uniqueName(picked.name, files.keys)] = utf8.decode(bytes);
           } on FormatException {
-            continue;
+            issues.add('${picked.name}: skipped (not valid UTF-8 text).');
+          } on FileSystemException catch (error) {
+            issues.add('${picked.name}: could not read (${error.message}).');
           }
         }
         if (files.isEmpty) {
@@ -362,6 +648,10 @@ class _AgentHomePageState extends State<AgentHomePage> {
           _workspaceRoot = null;
           _hasWorkspace = true;
           _executionPath = _firstRunnableFile(files.keys);
+          _workspaceLoadIssues
+            ..clear()
+            ..addAll(issues);
+          _workspaceRestoreStatus = 'Loaded ${files.length} Android file(s).';
           _workspaceFiles
             ..clear()
             ..addAll(files);
@@ -378,7 +668,10 @@ class _AgentHomePageState extends State<AgentHomePage> {
     }
   }
 
-  Future<Map<String, String>> _readWorkspace(String rootPath) async {
+  Future<Map<String, String>> _readWorkspace(
+    String rootPath, {
+    required List<String> issues,
+  }) async {
     final root = Directory(rootPath);
     final files = <String, String>{};
     final pending = <Directory>[root];
@@ -400,18 +693,30 @@ class _AgentHomePageState extends State<AgentHomePage> {
         if (entity is! File) continue;
         final extension = _extension(name);
         if (!_textExtensions.contains(extension)) continue;
+        final relativePath = entity.path
+            .substring(root.path.length)
+            .replaceFirst(RegExp(r'^[\\/]'), '')
+            .replaceAll('\\', '/');
         try {
           final bytes = await entity.readAsBytes();
-          if (bytes.length > _maxFileBytes) continue;
-          final relativePath = entity.path
-              .substring(root.path.length)
-              .replaceFirst(RegExp(r'^[\\/]'), '');
-          files[relativePath.replaceAll('\\', '/')] = utf8.decode(bytes);
+          if (bytes.length > _maxFileBytes) {
+            issues.add('$relativePath: skipped (file is larger than 64 KiB).');
+            continue;
+          }
+          files[relativePath] = utf8.decode(bytes);
         } on FormatException {
+          issues.add('$relativePath: skipped (not valid UTF-8 text).');
+        } on FileSystemException catch (error) {
+          issues.add('$relativePath: could not read (${error.message}).');
           continue;
         }
         if (files.length >= _maxWorkspaceFiles) break;
       }
+    }
+    if (files.length >= _maxWorkspaceFiles) {
+      issues.add(
+        'Stopped after loading $_maxWorkspaceFiles files; other files were not checked.',
+      );
     }
     if (files.isEmpty) {
       throw const FormatException(
@@ -600,9 +905,11 @@ class _AgentHomePageState extends State<AgentHomePage> {
       throw StateError('This app did not expose a compatible local API.');
     }
     final profiles = _connectionStore.profiles.toList();
+    final model = agent.models.first;
     for (final profile in profiles) {
       if (profile.provider == ModelProvider.custom &&
-          profile.endpoint == endpoint) {
+          profile.endpoint == endpoint &&
+          profile.model == model) {
         return;
       }
     }
@@ -613,6 +920,7 @@ class _AgentHomePageState extends State<AgentHomePage> {
     } else {
       for (final profile in profiles) {
         if (!profile.isConfigured &&
+            profile.slot != AiConnectionStore.defenseAgentSlot &&
             (!_connectionStore.collaborationEnabled ||
                 profile.slot != _connectionStore.agentSlot)) {
           targetSlot = profile.slot;
@@ -630,7 +938,7 @@ class _AgentHomePageState extends State<AgentHomePage> {
       name: agent.name,
       provider: ModelProvider.custom,
       endpoint: endpoint,
-      model: agent.models.first,
+      model: model,
       apiKey: '',
     );
     await _connectionStore.saveProfiles(profiles);
@@ -668,6 +976,7 @@ class _AgentHomePageState extends State<AgentHomePage> {
         task: task,
         files: Map.unmodifiable(_workspaceFiles),
         memoryContext: memoryContext,
+        agentInstructions: _connectionStore.activeProfile.instructions,
       );
       if (!mounted) return;
       final firstAgentReply = reply;
@@ -682,6 +991,8 @@ class _AgentHomePageState extends State<AgentHomePage> {
             task: task,
             files: Map.unmodifiable(_workspaceFiles),
             draft: reply,
+            agentInstructions:
+                _connectionStore.agentProfile?.instructions ?? '',
           );
           reply = reviewed;
           collaboratorMessage = reviewed.message;
@@ -724,6 +1035,90 @@ class _AgentHomePageState extends State<AgentHomePage> {
       }
     } catch (error) {
       _showError('The coding request failed: $error');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<String> _runAgentTeam(
+    List<AiConnectionProfile> agents,
+    String task,
+    ValueChanged<String> onProgress,
+  ) async {
+    if (_busy) throw StateError('Another coding task is already running.');
+    if (!_hasWorkspace || _workspaceFiles.isEmpty) {
+      throw StateError('Open a workspace and load source files first.');
+    }
+    if (agents.length < 2 || agents.length > 3) {
+      throw const FormatException('Choose a team of two or three agents.');
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final memoryContext = _useSavedMemory
+          ? await _learningStore.relevantContext(task)
+          : '';
+      final firstAgent = agents.first;
+      onProgress('${firstAgent.name} is creating the first coding draft…');
+      var reply = await _agent.request(
+        endpoint: firstAgent.endpoint,
+        model: firstAgent.model,
+        apiKey: firstAgent.apiKey,
+        provider: firstAgent.provider,
+        task: task,
+        files: Map.unmodifiable(_workspaceFiles),
+        memoryContext: memoryContext,
+        agentInstructions: firstAgent.instructions,
+      );
+      for (final agent in agents.skip(1)) {
+        onProgress('${agent.name} is reviewing the prior agent draft…');
+        reply = await _agent.collaborate(
+          endpoint: agent.endpoint,
+          model: agent.model,
+          apiKey: agent.apiKey,
+          provider: agent.provider,
+          task: task,
+          files: Map.unmodifiable(_workspaceFiles),
+          draft: reply,
+          agentInstructions: agent.instructions,
+        );
+      }
+
+      var approvedChanges = <String, String>{};
+      if (reply.changes.isNotEmpty) {
+        onProgress('Review the final proposed changes.');
+        if (await _confirmChanges(reply)) {
+          await _applyChanges(reply.changes);
+          if (Platform.isAndroid) await _exportAndroidChanges();
+          approvedChanges = {
+            for (final change in reply.changes) change.path: change.content,
+          };
+        }
+      }
+      if (mounted) {
+        setState(() {
+          _messages
+            ..add(_ChatMessage('You', task))
+            ..add(_ChatMessage('Agent team', reply.message));
+        });
+      }
+      try {
+        await _learningStore.add(
+          LearningRecord(
+            id: DateTime.now().microsecondsSinceEpoch.toString(),
+            kind: 'coding',
+            createdAt: DateTime.now(),
+            prompt: task,
+            response: reply.message,
+            approvedChanges: approvedChanges,
+          ),
+        );
+      } catch (error) {
+        _showError('The agent-team result could not be saved to memory: $error');
+      }
+      return reply.message;
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -1040,6 +1435,8 @@ class _AgentHomePageState extends State<AgentHomePage> {
     setState(() {
       _workspaceFiles.addAll(pending);
       _changedFiles.addAll(pending.keys);
+      _hasWorkspace = pending.isNotEmpty;
+      _workspaceRestoreStatus = 'Restored ${pending.length} pending Android file(s).';
     });
   }
 
@@ -1224,12 +1621,16 @@ class _AgentHomePageState extends State<AgentHomePage> {
       'AI conversations',
       'AI connections',
       'Agent workspace',
+      'Agent team',
     ];
     return Scaffold(
       appBar: AppBar(
         title: Text(titles[_selectedPage]),
         actions: [
-          if (_selectedPage == 3 || _selectedPage == 5 || _selectedPage == 7)
+          if (_selectedPage == 3 ||
+              _selectedPage == 5 ||
+              _selectedPage == 7 ||
+              _selectedPage == 8)
             IconButton(
               tooltip: 'AI connections',
               onPressed: _busy ? null : _configure,
@@ -1253,6 +1654,7 @@ class _AgentHomePageState extends State<AgentHomePage> {
             store: _learningStore,
             runtime: _localRuntime,
             onRuntimeChanged: _onRuntimeChanged,
+            initialModelPath: _pendingTrainingModelPath,
           ),
           ResearchPage(
             store: _learningStore,
@@ -1297,6 +1699,31 @@ class _AgentHomePageState extends State<AgentHomePage> {
             connections: _connectionStore.profiles,
             activeSlot: _connectionStore.activeSlot,
             onRegisterDiscoveredAgent: _registerDiscoveredAgent,
+            onLoadDiscoveredModels: _registerDiscoveredModels,
+            connectionHealth: Map.unmodifiable(_connectionHealth),
+            startupChecksRunning: _startupChecksRunning,
+            startupAgents: _startupAgents,
+            workspaceStatus:
+                _workspaceRestoreStatus ??
+                (_hasWorkspace
+                    ? 'Loaded ${_workspaceFiles.length} workspace file(s).'
+                    : 'No workspace files are loaded.'),
+            workspaceIssues: List.unmodifiable(_workspaceLoadIssues),
+            loadedLocalModelCount: _autoLoadedLocalModels,
+            discoveryError: _startupDiscoveryError,
+            localModelFolders: _localModelFolders,
+            modelScanIssues: List.unmodifiable(_modelScanIssues),
+            modelSearchRoots: _modelSearchRoots,
+            onAddModelSearchRoot: _addModelSearchRoot,
+            onRemoveModelSearchRoot: _removeModelSearchRoot,
+            onSelectLocalModel: _selectDiscoveredLocalModel,
+          ),
+          AgentTeamPage(
+            connections: _connectionStore.profiles,
+            activeSlot: _connectionStore.activeSlot,
+            workspaceFileCount: _workspaceFiles.length,
+            hasWorkspace: _hasWorkspace && _workspaceFiles.isNotEmpty,
+            onRunTeam: _runAgentTeam,
           ),
         ],
       ),
@@ -1340,6 +1767,10 @@ class _AgentHomePageState extends State<AgentHomePage> {
           NavigationDestination(
             icon: Icon(Icons.devices_other_outlined),
             label: 'Agent hub',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.groups_outlined),
+            label: 'Agent team',
           ),
         ],
       ),
@@ -1389,6 +1820,40 @@ class _AgentHomePageState extends State<AgentHomePage> {
                   ),
                 ),
               ),
+              if (_startupChecksRunning ||
+                  _connectionHealth.isNotEmpty ||
+                  _startupAgents.isNotEmpty ||
+                  _startupDiscoveryError != null)
+                Card(
+                  child: ListTile(
+                    leading: Icon(
+                      _startupChecksRunning
+                          ? Icons.sync
+                          : _connectionHealth.values.any(
+                              (status) => !status.startsWith('Connected;'),
+                            ) ||
+                                  _workspaceLoadIssues.isNotEmpty ||
+                                  _startupDiscoveryError != null
+                          ? Icons.warning_amber_outlined
+                          : Icons.check_circle_outline,
+                    ),
+                    title: const Text('Startup diagnostics'),
+                    subtitle: Text(
+                      _startupChecksRunning
+                          ? 'Checking configured connections and local models…'
+                          : '${_connectionHealth.length} connection(s) checked; '
+                                '${_connectionHealth.values.where((status) => !status.startsWith('Connected;')).length} issue(s), '
+                                '${_startupAgents.where((agent) => agent.apiAvailable).fold<int>(0, (count, agent) => count + agent.models.length)} local model(s) found, '
+                                '${_localModelFolders.length} model folder(s) found, '
+                                '${_workspaceLoadIssues.length} file-loading issue(s), '
+                                '${_modelScanIssues.length} model-scan note(s).',
+                    ),
+                    trailing: TextButton(
+                      onPressed: () => setState(() => _selectedPage = 7),
+                      child: const Text('Details'),
+                    ),
+                  ),
+                ),
               Align(
                 alignment: Alignment.centerRight,
                 child: OutlinedButton.icon(
