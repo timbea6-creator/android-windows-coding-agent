@@ -32,6 +32,7 @@ class AgentWorkspaceServer {
 
   final AgentClient _client;
   final _events = StreamController<AgentWorkspaceEvent>.broadcast();
+  final _responseWritten = Expando<bool>();
   HttpServer? _server;
   AiConnectionProfile? _profile;
   String? _token;
@@ -86,6 +87,7 @@ class AgentWorkspaceServer {
           'GET, POST, OPTIONS',
         );
       if (request.method == 'OPTIONS') {
+          _responseWritten[request.response] = true;
         request.response.statusCode = HttpStatus.noContent;
         await request.response.close();
         return;
@@ -160,14 +162,16 @@ class AgentWorkspaceServer {
             .map((message) => message['content']!)
             .join('\n\n');
         final agentName = _agentName(request.headers.value('x-agent-name'));
-        _events.add(
-          AgentWorkspaceEvent(
-            agentName: agentName,
-            prompt: userMessages,
-            response: response,
-            createdAt: DateTime.now(),
-          ),
-        );
+        if (!_events.isClosed) {
+          _events.add(
+            AgentWorkspaceEvent(
+              agentName: agentName,
+              prompt: userMessages,
+              response: response,
+              createdAt: DateTime.now(),
+            ),
+          );
+        }
         await _writeJson(request.response, {
           'id': 'chatcmpl-${DateTime.now().microsecondsSinceEpoch}',
           'object': 'chat.completion',
@@ -307,6 +311,8 @@ class AgentWorkspaceServer {
     HttpResponse response,
     Map<String, Object?> body,
   ) async {
+    if (_responseWritten[response] == true) return;
+    _responseWritten[response] = true;
     response.statusCode = HttpStatus.ok;
     response.headers.contentType = ContentType.json;
     response.write(jsonEncode(body));
@@ -318,7 +324,8 @@ class AgentWorkspaceServer {
     int statusCode,
     String message,
   ) async {
-    if (response.headersSent) return;
+    if (_responseWritten[response] == true) return;
+    _responseWritten[response] = true;
     response.statusCode = statusCode;
     response.headers.contentType = ContentType.json;
     response.write(
