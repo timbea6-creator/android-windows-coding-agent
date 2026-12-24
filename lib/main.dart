@@ -418,6 +418,138 @@ class _AgentHomePageState extends State<AgentHomePage> {
     return files;
   }
 
+  Future<void> _addPastedPython() async {
+    final root = _workspaceRoot;
+    if (Platform.isWindows && root == null) {
+      _showError('Open a Windows workspace folder before adding Python code.');
+      return;
+    }
+    final filenameController = TextEditingController(text: 'main.py');
+    final codeController = TextEditingController();
+    try {
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Paste Python source code'),
+          content: SizedBox(
+            width: 680,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: filenameController,
+                  decoration: const InputDecoration(
+                    labelText: 'Workspace-relative file path',
+                    hintText: 'src/main.py',
+                  ),
+                  autocorrect: false,
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: codeController,
+                  minLines: 8,
+                  maxLines: 14,
+                  keyboardType: TextInputType.multiline,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  style: const TextStyle(fontFamily: 'monospace'),
+                  decoration: const InputDecoration(
+                    labelText: 'Python code',
+                    hintText: 'Paste or type Python source here',
+                    alignLabelWithHint: true,
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'The code is added as a workspace file for the AI to read. '
+                  'It will not run unless you explicitly choose Run on Windows.',
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Add Python file'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || accepted != true) return;
+
+      final path = filenameController.text.trim().replaceAll('\\', '/');
+      final content = codeController.text;
+      if (!AgentClient.isSafeRelativePath(path) ||
+          !path.toLowerCase().endsWith('.py')) {
+        _showError('Enter a safe workspace-relative path ending in .py.');
+        return;
+      }
+      if (utf8.encode(content).length > _maxFileBytes) {
+        _showError('Pasted Python files are limited to 64 KiB.');
+        return;
+      }
+      if (!_workspaceFiles.containsKey(path) &&
+          _workspaceFiles.length >= _maxWorkspaceFiles) {
+        _showError('A workspace can contain at most 50 source files.');
+        return;
+      }
+      if (_workspaceFiles.containsKey(path)) {
+        final replace = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Replace this workspace file?'),
+            content: Text('The existing "$path" file will be replaced.'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Keep existing file'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Replace file'),
+              ),
+            ],
+          ),
+        );
+        if (!mounted || replace != true) return;
+      }
+      if (Platform.isWindows) {
+        await _writeWorkspaceFile(
+          root!,
+          AgentChange(path: path, content: content),
+        );
+      }
+      if (!mounted) return;
+      setState(() {
+        _workspaceFiles[path] = content;
+        _changedFiles.add(path);
+        _hasWorkspace = true;
+        _executionPath ??= CodeExecutionService.supports(path) ? path : null;
+        _error = null;
+      });
+      if (Platform.isAndroid) {
+        try {
+          await _persistPendingAndroidChanges();
+        } catch (error) {
+          _showError('The pasted Python file could not be staged for saving: $error');
+        }
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Added $path to the coding workspace.')),
+      );
+    } catch (error) {
+      if (mounted) _showError('Could not add the pasted Python file: $error');
+    } finally {
+      filenameController.dispose();
+      codeController.dispose();
+    }
+  }
+
   Future<void> _askAgent() async {
     final task = _promptController.text.trim();
     if (task.isEmpty || !_hasWorkspace || _workspaceFiles.isEmpty) return;
@@ -1140,6 +1272,14 @@ class _AgentHomePageState extends State<AgentHomePage> {
                       ),
                     ],
                   ),
+                ),
+              ),
+              Align(
+                alignment: Alignment.centerRight,
+                child: OutlinedButton.icon(
+                  onPressed: _busy ? null : _addPastedPython,
+                  icon: const Icon(Icons.content_paste_go_outlined),
+                  label: const Text('Paste Python code'),
                 ),
               ),
               Text(

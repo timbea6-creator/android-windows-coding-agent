@@ -24,6 +24,13 @@ buttons download only the selected platform installer.
   After approving edits, the Android save dialog opens for each changed file.
   Canceled or unsaved files remain queued for export. Android shell/build
   execution is intentionally not part of this first version.
+- **Paste Python code** adds a `.py` file directly to the coding workspace on
+  either platform. Paste source into the code page, choose a workspace-relative
+  filename, then describe what software change you want. On Windows the new
+  file is written into the chosen workspace; on Android it is staged for the
+  normal save/export flow. Existing Python files also load from opened folders
+  or selected files, so the agent can work with multi-file Android and Windows
+  projects. Review every proposed change before applying it.
 - Sends the selected workspace files and your prompt to the configured model
   endpoint. Do not select files you do not want to share with that provider.
 - Stores the endpoint, model name, and API key using platform secure storage.
