@@ -80,9 +80,16 @@ void main() {
 
   test('custom local chat works without sending an empty bearer token', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    final received = Completer<String?>();
+    final received = Completer<({String? authorization, String system})>();
     server.listen((request) async {
-      received.complete(request.headers.value('authorization'));
+      final payload =
+          jsonDecode(await utf8.decoder.bind(request).join())
+              as Map<String, dynamic>;
+      final messages = payload['messages'] as List<dynamic>;
+      received.complete((
+        authorization: request.headers.value('authorization'),
+        system: (messages.first as Map<String, dynamic>)['content'] as String,
+      ));
       request.response.headers.contentType = ContentType.json;
       request.response.write(
         jsonEncode({
