@@ -157,8 +157,12 @@ Run on Windows with `flutter run -d windows`, or build an Android APK with
 configured device/emulator.
 
 Open **Connections** in the app, configure a slot with its endpoint, model ID,
-and API key, then select that slot as the active coding connection. Claude uses
-Anthropic's native API; OpenAI-compatible providers use chat completions.
+and API key, then select **Test connection / load models** to verify its API key
+and fetch available model IDs. ChatGPT Plus/Pro subscriptions do not provide API
+access; OpenAI API keys and billing are managed separately at
+`platform.openai.com`. This app connects to model APIs, not the ChatGPT website
+or consumer app. Claude uses Anthropic's native API; OpenAI-compatible providers
+use chat completions.
 
 ## Downloadable installers
 

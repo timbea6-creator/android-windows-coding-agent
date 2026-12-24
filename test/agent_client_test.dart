@@ -6,6 +6,109 @@ import 'package:android_windows_coding_agent/agent_client.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('loads model IDs from an OpenAI-compatible endpoint', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final received = Completer<Map<String, Object?>>();
+    server.listen((request) async {
+      received.complete({
+        'path': request.uri.path,
+        'authorization': request.headers.value('authorization'),
+      });
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(
+        jsonEncode({
+          'data': [
+            {'id': 'zeta-model'},
+            {'id': 'alpha-model'},
+            {'name': 'missing-id'},
+          ],
+        }),
+      );
+      await request.response.close();
+    });
+    final client = HttpClient();
+
+    try {
+      final models = await AgentClient(httpClient: client).loadModels(
+        endpoint: 'http://127.0.0.1:${server.port}/v1',
+        apiKey: 'test-key',
+        provider: ModelProvider.openAI,
+      );
+      final request = await received.future;
+
+      expect(request['path'], '/v1/models');
+      expect(request['authorization'], 'Bearer test-key');
+      expect(models, ['alpha-model', 'zeta-model']);
+    } finally {
+      client.close(force: true);
+      await server.close(force: true);
+    }
+  });
+
+  test('custom local model endpoints do not require a bearer token', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final received = Completer<String?>();
+    server.listen((request) async {
+      received.complete(request.headers.value('authorization'));
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(jsonEncode({'data': [{'id': 'local-model'}]}));
+      await request.response.close();
+    });
+    final client = HttpClient();
+
+    try {
+      final models = await AgentClient(httpClient: client).loadModels(
+        endpoint: 'http://127.0.0.1:${server.port}/v1',
+        apiKey: '',
+        provider: ModelProvider.custom,
+      );
+
+      expect(await received.future, isNull);
+      expect(models, ['local-model']);
+    } finally {
+      client.close(force: true);
+      await server.close(force: true);
+    }
+  });
+
+  test('custom local chat works without sending an empty bearer token', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final received = Completer<String?>();
+    server.listen((request) async {
+      received.complete(request.headers.value('authorization'));
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {'content': 'Local reply'},
+            },
+          ],
+        }),
+      );
+      await request.response.close();
+    });
+    final client = HttpClient();
+
+    try {
+      final response = await AgentClient(httpClient: client).converse(
+        endpoint: 'http://127.0.0.1:${server.port}/v1',
+        model: 'local-model',
+        apiKey: '',
+        provider: ModelProvider.custom,
+        messages: const [
+          {'role': 'user', 'content': 'Hello'},
+        ],
+      );
+
+      expect(await received.future, isNull);
+      expect(response, 'Local reply');
+    } finally {
+      client.close(force: true);
+      await server.close(force: true);
+    }
+  });
+
   for (final provider in [ModelProvider.openAI, ModelProvider.deepSeek]) {
     test(
       'uses OpenAI-compatible chat completions for ${provider.displayName}',

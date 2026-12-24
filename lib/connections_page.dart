@@ -23,6 +23,10 @@ class ConnectionsPage extends StatefulWidget {
 
 class _ConnectionsPageState extends State<ConnectionsPage> {
   late List<_ConnectionForm> _forms;
+  final _client = AgentClient();
+  final Set<int> _loadingModels = {};
+  final Map<int, List<String>> _modelsBySlot = {};
+  final Map<int, String> _connectionStatus = {};
   bool _saving = false;
   bool _collaborating = false;
   int _agentSlot = 2;
@@ -107,6 +111,36 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
     }
   }
 
+  Future<void> _loadModels(_ConnectionForm form) async {
+    setState(() {
+      _loadingModels.add(form.slot);
+      _connectionStatus.remove(form.slot);
+      _error = null;
+    });
+    try {
+      final models = await _client.loadModels(
+        endpoint: form.endpoint.text.trim(),
+        apiKey: form.apiKey.text.trim(),
+        provider: form.provider,
+      );
+      if (!mounted) return;
+      setState(() {
+        _modelsBySlot[form.slot] = models;
+        _connectionStatus[form.slot] =
+            'Connected. Found ${models.length} model IDs.';
+      });
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _modelsBySlot.remove(form.slot);
+          _connectionStatus[form.slot] = 'Connection failed: $error';
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _loadingModels.remove(form.slot));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final otherSlots = _forms
@@ -120,8 +154,15 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
             'Configure up to ten model or inference endpoints. API keys are stored '
             'with platform secure storage. OpenAI-compatible endpoints include '
             'most hosted APIs and local inference servers; Anthropic uses its '
-            'Messages API. Each connection is available in AI chat.',
+            'Messages API. Select “Test connection / load models” to verify the '
+            'endpoint and retrieve model IDs.',
             style: Theme.of(context).textTheme.bodyMedium,
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'ChatGPT Plus/Pro is not API access. To connect OpenAI here, create an '
+            'API key at platform.openai.com and ensure API billing is enabled. '
+            'This app does not sign in to the ChatGPT website or app.',
           ),
           const SizedBox(height: 8),
           const Text(
@@ -187,6 +228,64 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
                     controller: form.model,
                     decoration: const InputDecoration(labelText: 'Model ID'),
                   ),
+                  if (_modelsBySlot[form.slot]?.isNotEmpty ?? false)
+                    DropdownButtonFormField<String>(
+                      key: ValueKey(
+                        '${form.slot}:${_modelsBySlot[form.slot]!.join('|')}',
+                      ),
+                      initialValue: _modelsBySlot[form.slot]!.contains(
+                        form.model.text,
+                      )
+                          ? form.model.text
+                          : null,
+                      decoration: const InputDecoration(
+                        labelText: 'Available model IDs',
+                      ),
+                      items: [
+                        for (final model in _modelsBySlot[form.slot]!)
+                          DropdownMenuItem(value: model, child: Text(model)),
+                      ],
+                      onChanged: _saving || _loadingModels.contains(form.slot)
+                          ? null
+                          : (model) {
+                              if (model != null) {
+                                setState(() => form.model.text = model);
+                              }
+                            },
+                    ),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      onPressed: _saving ||
+                              _loadingModels.contains(form.slot)
+                          ? null
+                          : () => _loadModels(form),
+                      icon: _loadingModels.contains(form.slot)
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.cloud_sync_outlined),
+                      label: Text(
+                        _loadingModels.contains(form.slot)
+                            ? 'Testing connection…'
+                            : 'Test connection / load models',
+                      ),
+                    ),
+                  ),
+                  if (_connectionStatus[form.slot] case final status?)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: SelectableText(
+                        status,
+                        style: TextStyle(
+                          color: status.startsWith('Connected.')
+                              ? Theme.of(context).colorScheme.primary
+                              : Theme.of(context).colorScheme.error,
+                        ),
+                      ),
+                    ),
                   TextField(
                     controller: form.apiKey,
                     decoration: InputDecoration(

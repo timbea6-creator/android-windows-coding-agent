@@ -422,7 +422,9 @@ class _AgentHomePageState extends State<AgentHomePage> {
     final task = _promptController.text.trim();
     if (task.isEmpty || !_hasWorkspace || _workspaceFiles.isEmpty) return;
     final useLocal = _useLocalModel && _localRuntime.isRunning;
-    if (!useLocal && _apiKey.isEmpty) {
+    if (!useLocal &&
+        _provider != ModelProvider.custom &&
+        _apiKey.trim().isEmpty) {
       _showError('Configure a model endpoint and API key first.');
       return;
     }
@@ -929,7 +931,9 @@ class _AgentHomePageState extends State<AgentHomePage> {
     List<ResearchSource> sources,
   ) {
     final useLocal = _useLocalModel && _localRuntime.isRunning;
-    if (!useLocal && _apiKey.isEmpty) {
+    if (!useLocal &&
+        _provider != ModelProvider.custom &&
+        _apiKey.trim().isEmpty) {
       throw const FormatException(
         'Configure a model endpoint and API key before researching.',
       );
@@ -954,7 +958,9 @@ class _AgentHomePageState extends State<AgentHomePage> {
 
   Future<String> _proposeLearning(Map<String, String> sourceFiles) {
     final useLocal = _useLocalModel && _localRuntime.isRunning;
-    if (!useLocal && _apiKey.isEmpty) {
+    if (!useLocal &&
+        _provider != ModelProvider.custom &&
+        _apiKey.trim().isEmpty) {
       throw const FormatException(
         'Configure a model endpoint and API key before learning from files.',
       );

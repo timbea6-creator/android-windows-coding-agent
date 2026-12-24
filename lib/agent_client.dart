@@ -87,6 +87,79 @@ class AgentClient {
 
   final HttpClient? _httpClient;
 
+  Future<List<String>> loadModels({
+    required String endpoint,
+    required String apiKey,
+    required ModelProvider provider,
+  }) async {
+    final isAnthropic = provider == ModelProvider.anthropic;
+    final uri = _modelsUri(endpoint);
+    final client = _httpClient ?? HttpClient();
+    final ownsClient = _httpClient == null;
+
+    try {
+      final request = await client.getUrl(uri).timeout(
+        const Duration(seconds: 20),
+      );
+      if (apiKey.trim().isNotEmpty) {
+        if (isAnthropic) {
+          request.headers
+            ..set('x-api-key', apiKey)
+            ..set('anthropic-version', '2023-06-01');
+        } else {
+          request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $apiKey');
+        }
+      }
+      final response = await request.close().timeout(
+        const Duration(seconds: 30),
+      );
+      const maxResponseBytes = 5 * 1024 * 1024;
+      if (response.contentLength > maxResponseBytes) {
+        throw const FormatException('The model list is larger than 5 MiB.');
+      }
+      final responseBytes = BytesBuilder(copy: false);
+      await for (final chunk in response) {
+        if (responseBytes.length + chunk.length > maxResponseBytes) {
+          throw const FormatException('The model list is larger than 5 MiB.');
+        }
+        responseBytes.add(chunk);
+      }
+      final body = utf8.decode(responseBytes.takeBytes());
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        final detail = body.length > 1000 ? body.substring(0, 1000) : body;
+        final apiKeyHint = response.statusCode == HttpStatus.unauthorized
+            ? ' Use an API key for this provider; a ChatGPT website/app password '
+                  'or subscription is not API authentication.'
+            : '';
+        throw HttpException(
+          'Model service returned HTTP ${response.statusCode}: $detail$apiKeyHint',
+          uri: uri,
+        );
+      }
+      final decoded = jsonDecode(body);
+      if (decoded is! Map<String, dynamic> || decoded['data'] is! List) {
+        throw const FormatException(
+          'The model service returned an unexpected model-list response.',
+        );
+      }
+      final models = <String>{};
+      for (final item in decoded['data'] as List) {
+        if (item is Map<String, dynamic> && item['id'] is String) {
+          final id = (item['id'] as String).trim();
+          if (id.isNotEmpty) models.add(id);
+        }
+      }
+      if (models.isEmpty) {
+        throw const FormatException(
+          'The endpoint connected, but returned no model IDs.',
+        );
+      }
+      return models.toList()..sort();
+    } finally {
+      if (ownsClient) client.close(force: true);
+    }
+  }
+
   Future<AgentReply> request({
     required String endpoint,
     required String model,
@@ -266,13 +339,16 @@ class AgentClient {
           }),
         );
       } else {
-        request.headers
-          ..set(HttpHeaders.authorizationHeader, 'Bearer $apiKey')
-          ..contentType = ContentType.json;
+        if (apiKey.trim().isNotEmpty) {
+          request.headers.set(
+            HttpHeaders.authorizationHeader,
+            'Bearer $apiKey',
+          );
+        }
+        request.headers.contentType = ContentType.json;
         request.write(
           jsonEncode({
             'model': model,
-            'temperature': 0.2,
             'messages': [
               {'role': 'system', 'content': systemPrompt},
               if (conversationMessages.isEmpty)
@@ -303,8 +379,12 @@ class AgentClient {
       final body = utf8.decode(responseBytes.takeBytes());
       if (response.statusCode < 200 || response.statusCode >= 300) {
         final detail = body.length > 1000 ? body.substring(0, 1000) : body;
+        final apiKeyHint = response.statusCode == HttpStatus.unauthorized
+            ? ' Use an API key for this provider; a ChatGPT website/app password '
+                  'or subscription is not API authentication.'
+            : '';
         throw HttpException(
-          'Model service returned HTTP ${response.statusCode}: $detail',
+          'Model service returned HTTP ${response.statusCode}: $detail$apiKeyHint',
           uri: uri,
         );
       }
@@ -425,6 +505,13 @@ class AgentClient {
     final base = _validatedEndpoint(endpoint);
     if (base.path.endsWith('/messages')) return base;
     final path = '${base.path.replaceFirst(RegExp(r'/$'), '')}/messages';
+    return base.replace(path: path);
+  }
+
+  static Uri _modelsUri(String endpoint) {
+    final base = _validatedEndpoint(endpoint);
+    if (base.path.endsWith('/models')) return base;
+    final path = '${base.path.replaceFirst(RegExp(r'/$'), '')}/models';
     return base.replace(path: path);
   }
 
