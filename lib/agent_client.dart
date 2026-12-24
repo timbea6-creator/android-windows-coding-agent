@@ -91,6 +91,7 @@ class AgentClient {
     required String endpoint,
     required String apiKey,
     required ModelProvider provider,
+    Duration timeout = const Duration(seconds: 20),
   }) async {
     final isAnthropic = provider == ModelProvider.anthropic;
     final uri = _modelsUri(endpoint);
@@ -98,9 +99,7 @@ class AgentClient {
     final ownsClient = _httpClient == null;
 
     try {
-      final request = await client.getUrl(uri).timeout(
-        const Duration(seconds: 20),
-      );
+      final request = await client.getUrl(uri).timeout(timeout);
       if (apiKey.trim().isNotEmpty) {
         if (isAnthropic) {
           request.headers
@@ -110,15 +109,13 @@ class AgentClient {
           request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $apiKey');
         }
       }
-      final response = await request.close().timeout(
-        const Duration(seconds: 30),
-      );
+      final response = await request.close().timeout(timeout);
       const maxResponseBytes = 5 * 1024 * 1024;
       if (response.contentLength > maxResponseBytes) {
         throw const FormatException('The model list is larger than 5 MiB.');
       }
       final responseBytes = BytesBuilder(copy: false);
-      await for (final chunk in response) {
+      await for (final chunk in response.timeout(timeout)) {
         if (responseBytes.length + chunk.length > maxResponseBytes) {
           throw const FormatException('The model list is larger than 5 MiB.');
         }

@@ -28,43 +28,7 @@ class CodeExecutionService {
     required String workspace,
     required String relativePath,
   }) async {
-    if (!Platform.isWindows) {
-      throw UnsupportedError(
-        'Direct code execution is available on Windows only. Android can hand '
-        'a selected file to an app you choose.',
-      );
-    }
-    if (!AgentClient.isSafeRelativePath(relativePath)) {
-      throw const FormatException('Choose a file inside the selected workspace.');
-    }
-    final root = await Directory(workspace).resolveSymbolicLinks();
-    final segments = relativePath.replaceAll('\\', '/').split('/');
-    final candidate = [
-      root,
-      ...segments,
-    ].join(Platform.pathSeparator);
-    final type = await FileSystemEntity.type(
-      candidate,
-      followLinks: false,
-    );
-    if (type != FileSystemEntityType.file) {
-      throw FileSystemException('The selected source file does not exist.', candidate);
-    }
-    final target = File(candidate);
-    final resolvedTarget = await target.resolveSymbolicLinks();
-    final rootPrefix = root.endsWith(Platform.pathSeparator)
-        ? root
-        : '$root${Platform.pathSeparator}';
-    if (!resolvedTarget.toLowerCase().startsWith(rootPrefix.toLowerCase())) {
-      throw FileSystemException(
-        'The selected source file escapes the workspace.',
-        relativePath,
-      );
-    }
-    final size = await target.length();
-    if (size > 1024 * 1024) {
-      throw const FormatException('Runnable source files are limited to 1 MiB.');
-    }
+    final resolved = await _resolveSource(workspace, relativePath);
     final command = _argumentsFor(relativePath);
     if (command == null) {
       throw FormatException(
@@ -74,8 +38,8 @@ class CodeExecutionService {
     }
     final process = await Process.start(
       command.executable,
-      [...command.arguments, resolvedTarget],
-      workingDirectory: root,
+      [...command.arguments, resolved.target],
+      workingDirectory: resolved.root,
       runInShell: false,
     );
     final stdout = _readOutput(process.stdout);
@@ -98,12 +62,73 @@ class CodeExecutionService {
     );
   }
 
+  Future<Process> startPythonProcess({
+    required String workspace,
+    required String relativePath,
+    bool debug = false,
+  }) async {
+    final resolved = await _resolveSource(workspace, relativePath);
+    if (_extension(relativePath) != '.py') {
+      throw const FormatException('Choose a Python (.py) file to run or debug.');
+    }
+    return Process.start(
+      'python',
+      debug
+          ? ['-m', 'pdb', resolved.target]
+          : [resolved.target],
+      workingDirectory: resolved.root,
+      runInShell: false,
+    );
+  }
+
+  Future<({String root, String target})> _resolveSource(
+    String workspace,
+    String relativePath,
+  ) async {
+    if (!Platform.isWindows) {
+      throw UnsupportedError(
+        'Direct code execution and debugging are available on Windows only.',
+      );
+    }
+    if (!AgentClient.isSafeRelativePath(relativePath)) {
+      throw const FormatException('Choose a file inside the selected workspace.');
+    }
+    final root = await Directory(workspace).resolveSymbolicLinks();
+    final segments = relativePath.replaceAll('\\', '/').split('/');
+    final candidate = [root, ...segments].join(Platform.pathSeparator);
+    final type = await FileSystemEntity.type(candidate, followLinks: false);
+    if (type != FileSystemEntityType.file) {
+      throw FileSystemException(
+        'The selected source file does not exist.',
+        candidate,
+      );
+    }
+    final target = File(candidate);
+    final resolvedTarget = await target.resolveSymbolicLinks();
+    final rootPrefix = root.endsWith(Platform.pathSeparator)
+        ? root
+        : '$root${Platform.pathSeparator}';
+    if (!resolvedTarget.toLowerCase().startsWith(rootPrefix.toLowerCase())) {
+      throw FileSystemException(
+        'The selected source file escapes the workspace.',
+        relativePath,
+      );
+    }
+    if (await target.length() > 1024 * 1024) {
+      throw const FormatException('Runnable source files are limited to 1 MiB.');
+    }
+    return (root: root, target: resolvedTarget);
+  }
+
+  static String _extension(String path) {
+    final dot = path.lastIndexOf('.');
+    return dot < 0 ? '' : path.substring(dot).toLowerCase();
+  }
+
   static ({String executable, List<String> arguments})? _argumentsFor(
     String path,
   ) {
-    final dot = path.lastIndexOf('.');
-    final extension = dot < 0 ? '' : path.substring(dot).toLowerCase();
-    return switch (extension) {
+    return switch (_extension(path)) {
       '.py' => (executable: 'python', arguments: const []),
       '.js' || '.mjs' => (executable: 'node', arguments: const []),
       '.dart' => (executable: 'dart', arguments: const ['run']),

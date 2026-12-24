@@ -15,6 +15,30 @@ class MainActivity : FlutterActivity() {
             flutterEngine.dartExecutor.binaryMessenger,
             "local_coding_agent/runtime_handoff"
         ).setMethodCallHandler { call, result ->
+            if (call.method == "scanInstalledAgents") {
+                val knownPackages = listOf(
+                    "com.openai.chatgpt",
+                    "com.anthropic.claude",
+                    "com.google.android.apps.bard",
+                    "com.microsoft.copilot",
+                    "ai.perplexity.app.android",
+                    "ai.poe.android"
+                )
+                val installed = knownPackages.mapNotNull { packageName ->
+                    try {
+                        val app = packageManager.getApplicationInfo(packageName, 0)
+                        mapOf(
+                            "package" to packageName,
+                            "label" to app.loadLabel(packageManager).toString()
+                        )
+                    } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
+                        null
+                    }
+                }
+                result.success(installed)
+                return@setMethodCallHandler
+            }
+
             if (call.method != "handoffCodeFile") {
                 result.notImplemented()
                 return@setMethodCallHandler

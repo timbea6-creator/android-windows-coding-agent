@@ -31,6 +31,12 @@ buttons download only the selected platform installer.
   normal save/export flow. Existing Python files also load from opened folders
   or selected files, so the agent can work with multi-file Android and Windows
   projects. Review every proposed change before applying it.
+- The **Python IDE** has a Windows project-file browser, editable tabs, save,
+  run, and a built-in `pdb` debugger with step/next/continue controls. Its
+  PowerShell terminal and Python processes run as your Windows user and are not
+  sandboxed; you start them explicitly, and the AI cannot issue terminal input.
+  Android has a lighter file picker/editor with save-to-file support and no
+  embedded terminal or debugger.
 - Sends the selected workspace files and your prompt to the configured model
   endpoint. Do not select files you do not want to share with that provider.
 - Stores the endpoint, model name, and API key using platform secure storage.
@@ -53,8 +59,8 @@ buttons download only the selected platform installer.
 - Get provider keys from the [OpenAI API key page](https://platform.openai.com/api-keys)
   or [DeepSeek API key page](https://platform.deepseek.com/api_keys), then add
   them to the matching Connection slot.
-- On Windows, runs a manually entered PowerShell command in the workspace only
-  after a confirmation dialog. Commands run with your Windows account.
+- The Windows IDE terminal starts only after confirmation and accepts commands
+  you enter yourself. Commands run with your Windows account.
 - The **Run** action executes only a source file you choose from the selected
   Windows workspace, using Python, Node.js, Dart, or Java installed on PATH.
   Every run requires your confirmation and executes with your Windows account;
@@ -62,6 +68,17 @@ buttons download only the selected platform installer.
   collaborating agents cannot start it. On Android, **Open with app** shares
   only the selected source file through the Android app chooser; the other app
   is responsible for interpreting or running it.
+- **Agent hub** can scan a fixed list of known AI apps and local inference API
+  endpoints on this device after you confirm. It does not scan the network or
+  project files. Detected local OpenAI-compatible model endpoints can be added
+  to Connections. Installed ChatGPT/Claude/Gemini apps are reported as installed
+  apps only; they cannot be remotely controlled unless they expose a compatible
+  API.
+- The Agent hub can start a token-protected OpenAI-compatible chat endpoint
+  bound to loopback on this device. Agents with custom API endpoint settings can
+  connect using the displayed URL and temporary key. It forwards chat to the
+  configured model, does not expose file tools or run commands, and stops when
+  you stop the hub or close the app. It is not reachable by other devices.
 
 The agent never runs model-generated commands. Review each proposed file change
 before applying it.

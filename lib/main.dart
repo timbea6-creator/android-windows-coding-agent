@@ -12,11 +12,14 @@ import 'package:path_provider/path_provider.dart';
 import 'ai_conversation_page.dart';
 import 'ai_connection.dart';
 import 'agent_client.dart';
+import 'agent_discovery_service.dart';
+import 'agent_hub_page.dart';
 import 'code_execution_service.dart';
 import 'connections_page.dart';
 import 'learning_store.dart';
 import 'local_model_runtime.dart';
 import 'memory_page.dart';
+import 'python_ide_page.dart';
 import 'research_page.dart';
 import 'research_service.dart';
 import 'training_page.dart';
@@ -281,7 +284,7 @@ class _AgentHomePageState extends State<AgentHomePage> {
   }
 
   Future<void> _configure() async {
-    if (mounted) setState(() => _selectedPage = 5);
+    if (mounted) setState(() => _selectedPage = 6);
   }
 
   Future<void> _activateConnection(int slot) async {
@@ -548,6 +551,93 @@ class _AgentHomePageState extends State<AgentHomePage> {
       filenameController.dispose();
       codeController.dispose();
     }
+  }
+
+  Future<void> _saveIdeFile(String path, String content) async {
+    if (!AgentClient.isSafeRelativePath(path) ||
+        !_textExtensions.contains(_extension(path))) {
+      throw const FormatException('Choose a supported source file path.');
+    }
+    if (utf8.encode(content).length > _maxFileBytes) {
+      throw const FormatException('Workspace source files are limited to 64 KiB.');
+    }
+    final root = _workspaceRoot;
+    if (Platform.isWindows) {
+      if (root == null) {
+        throw StateError('Open a Windows workspace folder before saving.');
+      }
+      await _writeWorkspaceFile(root, AgentChange(path: path, content: content));
+    }
+    if (!mounted) return;
+    setState(() {
+      _workspaceFiles[path] = content;
+      _changedFiles.add(path);
+      _hasWorkspace = true;
+    });
+    if (Platform.isAndroid) {
+      await _persistPendingAndroidChanges();
+      final savedUri = await FilePicker.saveFile(
+        dialogTitle: 'Save $path',
+        fileName: path.split('/').last,
+        bytes: Uint8List.fromList(utf8.encode(content)),
+      );
+      if (savedUri == null) {
+        throw StateError('Save was canceled; this edit remains queued.');
+      }
+      _changedFiles.remove(path);
+      await _persistPendingAndroidChanges();
+      if (mounted) setState(() {});
+    }
+  }
+
+  Future<void> _openCodingAssistant() async {
+    if (mounted) setState(() => _selectedPage = 3);
+  }
+
+  Future<void> _registerDiscoveredAgent(DiscoveredAgent agent) async {
+    final endpoint = agent.endpoint;
+    if (!agent.apiAvailable || endpoint == null) {
+      throw StateError('This app did not expose a compatible local API.');
+    }
+    final profiles = _connectionStore.profiles.toList();
+    for (final profile in profiles) {
+      if (profile.provider == ModelProvider.custom &&
+          profile.endpoint == endpoint) {
+        return;
+      }
+    }
+    int? targetSlot;
+    final activeProfile = profiles[_connectionStore.activeSlot - 1];
+    if (!activeProfile.isConfigured) {
+      targetSlot = activeProfile.slot;
+    } else {
+      for (final profile in profiles) {
+        if (!profile.isConfigured &&
+            (!_connectionStore.collaborationEnabled ||
+                profile.slot != _connectionStore.agentSlot)) {
+          targetSlot = profile.slot;
+          break;
+        }
+      }
+    }
+    if (targetSlot == null) {
+      throw StateError(
+        'All connection slots are in use. Free a slot in Connections first.',
+      );
+    }
+    profiles[targetSlot - 1] = AiConnectionProfile(
+      slot: targetSlot,
+      name: agent.name,
+      provider: ModelProvider.custom,
+      endpoint: endpoint,
+      model: agent.models.first,
+      apiKey: '',
+    );
+    await _connectionStore.saveProfiles(profiles);
+    if (!profiles[_connectionStore.activeSlot - 1].isConfigured) {
+      await _connectionStore.selectActiveSlot(targetSlot);
+    }
+    _refreshConnectionState();
   }
 
   Future<void> _askAgent() async {
@@ -1130,14 +1220,16 @@ class _AgentHomePageState extends State<AgentHomePage> {
       'Train or fine-tune',
       'On-demand research',
       'Coding agent',
+      'Python IDE',
       'AI conversations',
       'AI connections',
+      'Agent workspace',
     ];
     return Scaffold(
       appBar: AppBar(
         title: Text(titles[_selectedPage]),
         actions: [
-          if (_selectedPage == 3 || _selectedPage == 4)
+          if (_selectedPage == 3 || _selectedPage == 5 || _selectedPage == 7)
             IconButton(
               tooltip: 'AI connections',
               onPressed: _busy ? null : _configure,
@@ -1167,6 +1259,16 @@ class _AgentHomePageState extends State<AgentHomePage> {
             onResearch: _researchSources,
           ),
           _buildCodingPage(),
+          PythonIdePage(
+            files: Map.unmodifiable(_workspaceFiles),
+            workspaceRoot: _workspaceRoot,
+            isWindows: Platform.isWindows,
+            executionService: _codeExecution,
+            onOpenWorkspace: _chooseWorkspace,
+            onAddPython: _addPastedPython,
+            onSaveFile: _saveIdeFile,
+            onAskAi: _openCodingAssistant,
+          ),
           AiConversationPage(
             client: _agent,
             store: _learningStore,
@@ -1190,6 +1292,11 @@ class _AgentHomePageState extends State<AgentHomePage> {
             store: _connectionStore,
             onActivate: _activateConnection,
             onAgentSettingsSaved: _refreshConnectionState,
+          ),
+          AgentHubPage(
+            connections: _connectionStore.profiles,
+            activeSlot: _connectionStore.activeSlot,
+            onRegisterDiscoveredAgent: _registerDiscoveredAgent,
           ),
         ],
       ),
@@ -1219,12 +1326,20 @@ class _AgentHomePageState extends State<AgentHomePage> {
             label: 'Code',
           ),
           NavigationDestination(
+            icon: Icon(Icons.terminal),
+            label: 'Python IDE',
+          ),
+          NavigationDestination(
             icon: Icon(Icons.forum_outlined),
             label: 'AI chat',
           ),
           NavigationDestination(
             icon: Icon(Icons.hub_outlined),
             label: 'Connections',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.devices_other_outlined),
+            label: 'Agent hub',
           ),
         ],
       ),
