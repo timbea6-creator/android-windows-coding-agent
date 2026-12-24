@@ -440,11 +440,16 @@ class _PythonIdePageState extends State<PythonIdePage> {
                 OutlinedButton.icon(
                   onPressed: _saving ? null : _askAi,
                   icon: const Icon(Icons.smart_toy_outlined),
-                  label: const Text('Ask AI to help'),
+                  label: const Text('Create / improve with AI'),
                 ),
               ],
             ),
             const SizedBox(height: 8),
+            const Text(
+              'Ask the agent to create programs or reusable Python modules. '
+              'Approved files saved in this workspace are included in later '
+              'coding requests; the agent does not execute generated code.',
+            ),
             if (!widget.isWindows)
               const Text(
                 'Android editor: open or paste source files, edit, then Save to '

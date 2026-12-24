@@ -13,7 +13,9 @@ OpenAI-compatible APIs, and Anthropic Claude through the Messages API.
 The full install bundle ZIP contains all project files in one folder, plus the
 Android APK and Windows installer in its `installers` subfolder. Open
 `INSTALL.txt` inside the extracted folder for installation steps. The separate
-buttons download only the selected platform installer.
+buttons download only the selected platform installer. The bundle includes
+hidden project files such as `.github` and `.gitignore`; it excludes Git history
+and generated build/cache folders.
 
 ## What it does
 
@@ -37,6 +39,10 @@ buttons download only the selected platform installer.
   sandboxed; you start them explicitly, and the AI cannot issue terminal input.
   Android has a lighter file picker/editor with save-to-file support and no
   embedded terminal or debugger.
+- In the Python IDE, ask the agent to create programs or reusable `.py` modules.
+  Review and approve generated files before saving them in the workspace; those
+  saved files can be included in later coding requests. The agent does not run
+  generated Python code.
 - Sends the selected workspace files and your prompt to the configured model
   endpoint. Do not select files you do not want to share with that provider.
 - Stores the endpoint, model name, and API key using platform secure storage.
@@ -148,13 +154,21 @@ build and install the approved source changes separately.
   with your question to the selected model endpoint. A transcript can be pasted
   when a video has no available captions.
 - The Train page links to Hugging Face model cards for Qwen2.5-Coder and
-  DeepSeek-Coder. Download a compatible base model to the device, then select
-  its local folder. On Windows, select approved coding examples and a local model to
-  train a LoRA adapter. Training and inference run locally; a GPU is recommended.
-  Android can review examples and export a JSONL dataset, but cannot train or run
-  the local model. Fine-tuning is limited to supported local Hugging Face
-  architectures; hosted third-party models cannot have their weights trained
-  through these API connections.
+  DeepSeek-Coder. Select a local Hugging Face model folder and approved coding
+  examples. Windows defaults to LoRA, which saves a separate adapter and leaves
+  base weights unchanged; an opt-in full-weight mode saves a separate complete
+  model copy without overwriting the base. Full-weight training can require
+  substantial GPU memory, system memory, and disk space. Android can review
+  examples and export a JSONL dataset, but cannot train or run the local model.
+- Training supports local models exposed through Transformers'
+  `AutoModelForCausalLM` and `AutoTokenizer`, including a compatible custom
+  architecture in the selected model folder. Use the Python IDE to create or
+  edit the model's `.py` modules in that folder; the folder also needs
+  `config.json`, tokenizer files, and safetensors weights. Custom model Python
+  code is off by default; enabling it displays a separate approval prompt before
+  training, inference, or GGUF export. Custom code runs with your Windows
+  account and is not sandboxed. Hosted third-party APIs cannot train their
+  private model weights through these connections.
 
 To enable Windows training and local inference, install Python and the optional
 dependencies from a PowerShell terminal:
@@ -163,17 +177,19 @@ dependencies from a PowerShell terminal:
 python -m pip install -r scripts/training-requirements.txt
 ```
 
-The base model must already be downloaded to the device. Training loads it with
-network access disabled; training examples and model files are not uploaded.
+The base model must already be downloaded to the device. The app loads model
+files locally and does not upload training examples or weights. If you enable
+custom model code, that code runs as your Windows user and may access the
+network or other files; the app cannot sandbox it.
 
 ### Use the model in other tools
 
 - **GGUF for Ollama or LM Studio:** install/clone `llama.cpp` and its Python
-  conversion requirements, then choose the base model, LoRA adapter, and
-  `llama.cpp` folder on the Train page. **Export portable GGUF** merges the
-  adapter and writes an FP16 `.gguf` file locally. Import that file into a
-  compatible tool. Conversion supports the model architectures supported by
-  the selected `llama.cpp` version and can require substantial disk space and
+  conversion requirements, then choose a LoRA adapter or full-weight model and
+  the `llama.cpp` folder on the Train page. **Export portable GGUF** merges an
+  adapter when needed and writes an FP16 `.gguf` file locally. Import that file
+  into a compatible tool. Conversion supports the model architectures supported
+  by the selected `llama.cpp` version and can require substantial disk space and
   memory.
 - **Another agent on the same computer:** start local inference, choose
   **Connect another agent**, and copy the OpenAI-compatible base URL, model ID,

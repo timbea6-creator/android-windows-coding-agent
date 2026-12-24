@@ -896,7 +896,14 @@ class _AgentHomePageState extends State<AgentHomePage> {
   }
 
   Future<void> _openCodingAssistant() async {
-    if (mounted) setState(() => _selectedPage = 3);
+    if (!mounted) return;
+    if (_promptController.text.trim().isEmpty) {
+      _promptController.text =
+          'Create or improve a Python program or reusable module for this '
+          'workspace. Reuse suitable existing modules and propose new .py files '
+          'when needed.';
+    }
+    setState(() => _selectedPage = 3);
   }
 
   Future<void> _registerDiscoveredAgent(DiscoveredAgent agent) async {
@@ -1620,8 +1627,8 @@ class _AgentHomePageState extends State<AgentHomePage> {
       'Python IDE',
       'AI conversations',
       'AI connections',
-      'Agent workspace',
       'Agent team',
+      'Agent workspace',
     ];
     return Scaffold(
       appBar: AppBar(
@@ -1695,6 +1702,13 @@ class _AgentHomePageState extends State<AgentHomePage> {
             onActivate: _activateConnection,
             onAgentSettingsSaved: _refreshConnectionState,
           ),
+          AgentTeamPage(
+            connections: _connectionStore.profiles,
+            activeSlot: _connectionStore.activeSlot,
+            workspaceFileCount: _workspaceFiles.length,
+            hasWorkspace: _hasWorkspace && _workspaceFiles.isNotEmpty,
+            onRunTeam: _runAgentTeam,
+          ),
           AgentHubPage(
             connections: _connectionStore.profiles,
             activeSlot: _connectionStore.activeSlot,
@@ -1717,13 +1731,6 @@ class _AgentHomePageState extends State<AgentHomePage> {
             onAddModelSearchRoot: _addModelSearchRoot,
             onRemoveModelSearchRoot: _removeModelSearchRoot,
             onSelectLocalModel: _selectDiscoveredLocalModel,
-          ),
-          AgentTeamPage(
-            connections: _connectionStore.profiles,
-            activeSlot: _connectionStore.activeSlot,
-            workspaceFileCount: _workspaceFiles.length,
-            hasWorkspace: _hasWorkspace && _workspaceFiles.isNotEmpty,
-            onRunTeam: _runAgentTeam,
           ),
         ],
       ),
@@ -1765,12 +1772,12 @@ class _AgentHomePageState extends State<AgentHomePage> {
             label: 'Connections',
           ),
           NavigationDestination(
-            icon: Icon(Icons.devices_other_outlined),
-            label: 'Agent hub',
-          ),
-          NavigationDestination(
             icon: Icon(Icons.groups_outlined),
             label: 'Agent team',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.devices_other_outlined),
+            label: 'Agent hub',
           ),
         ],
       ),
@@ -1849,7 +1856,7 @@ class _AgentHomePageState extends State<AgentHomePage> {
                                 '${_modelScanIssues.length} model-scan note(s).',
                     ),
                     trailing: TextButton(
-                      onPressed: () => setState(() => _selectedPage = 7),
+                      onPressed: () => setState(() => _selectedPage = 8),
                       child: const Text('Details'),
                     ),
                   ),

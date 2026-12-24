@@ -6,6 +6,8 @@
 .pub-cache/
 build/
 coverage/
+__pycache__/
+*.py[cod]
 android/.gradle/
 android/app/debug/
 android/app/profile/

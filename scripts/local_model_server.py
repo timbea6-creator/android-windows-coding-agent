@@ -9,38 +9,47 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 
-def load_model(model_path, adapter_path):
+def load_model(model_path, adapter_path, trust_remote_code):
     import torch
-    from peft import PeftModel
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     model_path = Path(model_path).expanduser().resolve()
-    adapter_path = Path(adapter_path).expanduser().resolve()
     if not (model_path / "config.json").is_file():
         raise ValueError("The model folder must contain a Hugging Face config.json.")
-    if not (adapter_path / "adapter_config.json").is_file():
-        raise ValueError("The adapter folder must contain adapter_config.json.")
+    if adapter_path:
+        adapter_path = Path(adapter_path).expanduser().resolve()
+        if not (adapter_path / "adapter_config.json").is_file():
+            raise ValueError("The adapter folder must contain adapter_config.json.")
+    if trust_remote_code:
+        print(
+            "WARNING: executing custom Python model code from the selected local model folder.",
+            file=sys.stderr,
+            flush=True,
+        )
 
     tokenizer = AutoTokenizer.from_pretrained(
         str(model_path),
         local_files_only=True,
-        trust_remote_code=False,
+        trust_remote_code=trust_remote_code,
         use_fast=True,
     )
     device = "cuda" if torch.cuda.is_available() else "cpu"
     model = AutoModelForCausalLM.from_pretrained(
         str(model_path),
         local_files_only=True,
-        trust_remote_code=False,
+        trust_remote_code=trust_remote_code,
         use_safetensors=True,
         torch_dtype=torch.float16 if device == "cuda" else torch.float32,
     )
-    model = PeftModel.from_pretrained(
-        model,
-        str(adapter_path),
-        local_files_only=True,
-        is_trainable=False,
-    )
+    if adapter_path:
+        from peft import PeftModel
+
+        model = PeftModel.from_pretrained(
+            model,
+            str(adapter_path),
+            local_files_only=True,
+            is_trainable=False,
+        )
     model.to(device)
     model.eval()
     return model, tokenizer, device
@@ -255,14 +264,19 @@ def make_handler(model, tokenizer, device, token):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True)
-    parser.add_argument("--adapter", required=True)
+    parser.add_argument("--adapter")
+    parser.add_argument("--trust-remote-code", action="store_true")
     parser.add_argument("--port", type=int, required=True)
     args = parser.parse_args()
     token = os.environ.get("LOCAL_AGENT_TOKEN")
     if not token:
         raise ValueError("LOCAL_AGENT_TOKEN is required.")
 
-    model, tokenizer, device = load_model(args.model, args.adapter)
+    model, tokenizer, device = load_model(
+        args.model,
+        args.adapter,
+        args.trust_remote_code,
+    )
     server = HTTPServer(
         ("127.0.0.1", args.port),
         make_handler(model, tokenizer, device, token),

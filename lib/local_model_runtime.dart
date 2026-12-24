@@ -20,18 +20,20 @@ class LocalModelRuntime {
   Future<void> start({
     required String pythonExecutable,
     required String modelPath,
-    required String adapterPath,
+    String? adapterPath,
+    bool trustRemoteCode = false,
     required void Function(String) onLog,
   }) async {
     if (!Platform.isWindows) {
       throw UnsupportedError('Local model inference is available on Windows only.');
     }
-    if (pythonExecutable.trim().isEmpty ||
-        modelPath.trim().isEmpty ||
-        adapterPath.trim().isEmpty) {
+    if (pythonExecutable.trim().isEmpty || modelPath.trim().isEmpty) {
       throw const FormatException(
-        'Select the Python executable, base model folder and LoRA adapter folder.',
+        'Select the Python executable and a trained model folder.',
       );
+    }
+    if (adapterPath != null && adapterPath.trim().isEmpty) {
+      adapterPath = null;
     }
     await stop();
 
@@ -48,18 +50,19 @@ class LocalModelRuntime {
     final token = base64UrlEncode(
       List<int>.generate(32, (_) => Random.secure().nextInt(256)),
     );
+    final arguments = [
+      '-u',
+      scriptFile.path,
+      '--model',
+      modelPath.trim(),
+      '--port',
+      '$port',
+      if (adapterPath != null) ...['--adapter', adapterPath.trim()],
+      if (trustRemoteCode) '--trust-remote-code',
+    ];
     final process = await Process.start(
       pythonExecutable.trim(),
-      [
-        '-u',
-        scriptFile.path,
-        '--model',
-        modelPath.trim(),
-        '--adapter',
-        adapterPath.trim(),
-        '--port',
-        '$port',
-      ],
+      arguments,
       environment: {'LOCAL_AGENT_TOKEN': token},
       includeParentEnvironment: true,
       runInShell: false,

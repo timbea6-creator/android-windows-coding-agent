@@ -11,6 +11,8 @@ import 'package:url_launcher/url_launcher.dart';
 import 'learning_store.dart';
 import 'local_model_runtime.dart';
 
+enum ModelTrainingMode { lora, fullWeights }
+
 class TrainingPage extends StatefulWidget {
   const TrainingPage({
     required this.store,
@@ -37,8 +39,10 @@ class _TrainingPageState extends State<TrainingPage> {
   String? _modelPath;
   String? _outputRoot;
   String? _adapterPath;
+  String? _fullModelPath;
   String? _llamaCppPath;
   String? _error;
+  ModelTrainingMode _trainingMode = ModelTrainingMode.lora;
   Process? _trainingProcess;
   StreamSubscription<String>? _stdoutSubscription;
   StreamSubscription<String>? _stderrSubscription;
@@ -46,6 +50,10 @@ class _TrainingPageState extends State<TrainingPage> {
   bool _training = false;
   bool _exporting = false;
   bool _startingRuntime = false;
+  bool _trustCustomModelCode = false;
+
+  bool get _hasTrainedModel =>
+      _adapterPath != null || _fullModelPath != null;
 
   @override
   void initState() {
@@ -110,10 +118,40 @@ class _TrainingPageState extends State<TrainingPage> {
     return uri?.toFilePath();
   }
 
+  Future<bool> _hasSafetensorsWeights(Directory directory) async {
+    await for (final entity in directory.list(
+      followLinks: false,
+      recursive: false,
+    )) {
+      if (entity is File && entity.path.toLowerCase().endsWith('.safetensors')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   Future<void> _selectModel() async {
     try {
       final path = await _pickDirectory('Choose a local Hugging Face model');
-      if (path != null && mounted) setState(() => _modelPath = path);
+      if (path == null) return;
+      final directory = Directory(path);
+      if (!await File(
+        '${directory.path}${Platform.pathSeparator}config.json',
+      ).exists()) {
+        throw const FormatException(
+          'The model folder must contain a Hugging Face config.json.',
+        );
+      }
+      if (!await _hasSafetensorsWeights(directory)) {
+        throw const FormatException(
+          'The model folder must contain one or more .safetensors weight files.',
+        );
+      }
+      if (!mounted) return;
+      setState(() {
+        if (_modelPath != path) _adapterPath = null;
+        _modelPath = path;
+      });
     } catch (error) {
       _showError('Could not select the model folder: $error');
     }
@@ -121,19 +159,45 @@ class _TrainingPageState extends State<TrainingPage> {
 
   Future<void> _selectOutput() async {
     try {
-      final path = await _pickDirectory('Choose where to save LoRA adapters');
+      final path = await _pickDirectory('Choose where to save trained models');
       if (path != null && mounted) setState(() => _outputRoot = path);
     } catch (error) {
       _showError('Could not select the output folder: $error');
     }
   }
 
-  Future<void> _selectAdapter() async {
+  Future<void> _selectTrainedModel() async {
     try {
-      final path = await _pickDirectory('Choose a trained LoRA adapter');
-      if (path != null && mounted) setState(() => _adapterPath = path);
+      final path = await _pickDirectory(
+        'Choose a trained LoRA adapter or full-weight model',
+      );
+      if (path == null) return;
+      final directory = Directory(path);
+      final isAdapter = await File(
+        '${directory.path}${Platform.pathSeparator}adapter_config.json',
+      ).exists();
+      if (isAdapter && _modelPath == null) {
+        throw const FormatException(
+          'Choose the base model for this LoRA adapter before loading it.',
+        );
+      }
+      final hasWeights = await File(
+        '${directory.path}${Platform.pathSeparator}config.json',
+      ).exists() &&
+          await _hasSafetensorsWeights(directory);
+      if (!isAdapter && !hasWeights) {
+        throw const FormatException(
+          'Choose a LoRA adapter with adapter_config.json or a Hugging Face model with config.json and safetensors weights.',
+        );
+      }
+      if (mounted) {
+        setState(() {
+          _adapterPath = isAdapter ? path : null;
+          _fullModelPath = isAdapter ? null : path;
+        });
+      }
     } catch (error) {
-      _showError('Could not select the adapter folder: $error');
+      _showError('Could not select the trained model: $error');
     }
   }
 
@@ -235,11 +299,16 @@ class _TrainingPageState extends State<TrainingPage> {
     final approved = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Start local LoRA training?'),
-        content: Text(
+        title: Text(
+          _trainingMode == ModelTrainingMode.lora
+              ? 'Start local LoRA training?'
+              : 'Start full-weight model training?',
+        ),
+        content: SelectableText(
           'Train from ${_selectedIds.length} approved code example(s) using the '
-          'local model at:\n\n$_modelPath\n\nTraining runs on this Windows device '
-          'and may use substantial memory.',
+          'local model at:\n\n$_modelPath\n\n'
+          '${_trainingMode == ModelTrainingMode.lora ? 'LoRA trains a separate adapter and leaves the base weights unchanged.' : 'Full-weight mode updates all trainable parameters and saves a separate complete model copy; it does not overwrite your base model. It can require very large amounts of memory and disk space.'}'
+          '${_trustCustomModelCode ? '\n\nCustom Python code in this local model folder will execute as your Windows user. It may read or change files and access the network. Continue only if you trust this model code.' : ''}',
         ),
         actions: [
           TextButton(
@@ -248,7 +317,9 @@ class _TrainingPageState extends State<TrainingPage> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Train'),
+            child: Text(
+              _trustCustomModelCode ? 'Trust and train' : 'Train',
+            ),
           ),
         ],
       ),
@@ -277,22 +348,28 @@ class _TrainingPageState extends State<TrainingPage> {
         await rootBundle.loadString('scripts/train_lora.py'),
         flush: true,
       );
-      final adapterPath = [
+      final outputPath = [
         _outputRoot!,
-        'coding-agent-lora-${DateTime.now().millisecondsSinceEpoch}',
+        _trainingMode == ModelTrainingMode.lora
+            ? 'coding-agent-lora-${DateTime.now().millisecondsSinceEpoch}'
+            : 'coding-agent-full-model-${DateTime.now().millisecondsSinceEpoch}',
       ].join(Platform.pathSeparator);
+      final arguments = [
+        '-u',
+        script.path,
+        '--model',
+        _modelPath!,
+        '--dataset',
+        dataset.path,
+        '--output',
+        outputPath,
+        '--mode',
+        _trainingMode == ModelTrainingMode.lora ? 'lora' : 'full',
+        if (_trustCustomModelCode) '--trust-remote-code',
+      ];
       final process = await Process.start(
         _pythonController.text.trim(),
-        [
-          '-u',
-          script.path,
-          '--model',
-          _modelPath!,
-          '--dataset',
-          dataset.path,
-          '--output',
-          adapterPath,
-        ],
+        arguments,
         runInShell: false,
       );
       _trainingProcess = process;
@@ -310,8 +387,15 @@ class _TrainingPageState extends State<TrainingPage> {
         _training = false;
         _trainingProcess = null;
         if (exitCode == 0) {
-          _adapterPath = adapterPath;
-          _logs.add('Training completed. Adapter saved to $adapterPath');
+          if (_trainingMode == ModelTrainingMode.lora) {
+            _adapterPath = outputPath;
+            _fullModelPath = null;
+            _logs.add('Training completed. LoRA adapter saved to $outputPath');
+          } else {
+            _fullModelPath = outputPath;
+            _adapterPath = null;
+            _logs.add('Training completed. Full model weights saved to $outputPath');
+          }
         } else {
           _error =
               'Training failed with exit code $exitCode. See training output below.';
@@ -329,8 +413,10 @@ class _TrainingPageState extends State<TrainingPage> {
       _showError('GGUF export runs on Windows. Android can export the JSONL dataset.');
       return;
     }
-    if (_modelPath == null || _adapterPath == null || _llamaCppPath == null) {
-      _showError('Choose the base model, trained adapter, and llama.cpp folder.');
+    if (!_hasTrainedModel ||
+        (_adapterPath != null && _modelPath == null) ||
+        _llamaCppPath == null) {
+      _showError('Choose a trained model and the llama.cpp folder.');
       return;
     }
     final chosenUri = await FilePicker.saveFile(
@@ -348,11 +434,10 @@ class _TrainingPageState extends State<TrainingPage> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Export a portable GGUF model?'),
-        content: Text(
-          'This merges the local adapter into the selected base model and '
-          'converts it using llama.cpp. It may need substantial disk space and '
-          'memory. The resulting file can be imported into compatible tools '
-          'such as Ollama or LM Studio.\n\n$outputPath',
+        content: SelectableText(
+          '${_adapterPath != null ? 'This merges the local adapter into its base model and converts it using llama.cpp.' : 'This converts the selected full-weight model using llama.cpp.'} It may need substantial disk space and memory. The resulting file can be imported into compatible tools such as Ollama or LM Studio.'
+          '${_trustCustomModelCode ? '\n\nCustom Python code in the model folder will execute as your Windows user. Continue only if you trust it.' : ''}'
+          '\n\n$outputPath',
         ),
         actions: [
           TextButton(
@@ -361,7 +446,9 @@ class _TrainingPageState extends State<TrainingPage> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Export GGUF'),
+            child: Text(
+              _trustCustomModelCode ? 'Trust and export' : 'Export GGUF',
+            ),
           ),
         ],
       ),
@@ -383,20 +470,27 @@ class _TrainingPageState extends State<TrainingPage> {
         await rootBundle.loadString('scripts/export_gguf.py'),
         flush: true,
       );
-      final process = await Process.start(
-        _pythonController.text.trim(),
-        [
-          '-u',
-          script.path,
+      final arguments = [
+        '-u',
+        script.path,
+        if (_adapterPath != null) ...[
           '--model',
           _modelPath!,
           '--adapter',
           _adapterPath!,
-          '--llama-cpp',
-          _llamaCppPath!,
-          '--output',
-          outputPath,
+        ] else ...[
+          '--full-model',
+          _fullModelPath!,
         ],
+        '--llama-cpp',
+        _llamaCppPath!,
+        '--output',
+        outputPath,
+        if (_trustCustomModelCode) '--trust-remote-code',
+      ];
+      final process = await Process.start(
+        _pythonController.text.trim(),
+        arguments,
         runInShell: false,
       );
       _stdoutSubscription = process.stdout
@@ -426,6 +520,31 @@ class _TrainingPageState extends State<TrainingPage> {
   }
 
   Future<void> _startLocalModel() async {
+    if (_trustCustomModelCode) {
+      final approved = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Run custom model code for inference?'),
+          content: SelectableText(
+            'Python code in the selected local model folder will execute as '
+            'your Windows user. It may read or change files and access the '
+            'network. Continue only if you trust the model code.\n\n'
+            '${_fullModelPath ?? _modelPath}',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Trust and start'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || approved != true) return;
+    }
     setState(() {
       _startingRuntime = true;
       _error = null;
@@ -434,8 +553,9 @@ class _TrainingPageState extends State<TrainingPage> {
     try {
       await widget.runtime.start(
         pythonExecutable: _pythonController.text,
-        modelPath: _modelPath ?? '',
-        adapterPath: _adapterPath ?? '',
+        modelPath: _fullModelPath ?? _modelPath ?? '',
+        adapterPath: _fullModelPath == null ? _adapterPath : null,
+        trustRemoteCode: _trustCustomModelCode,
         onLog: _appendLog,
       );
       widget.onRuntimeChanged(true);
@@ -549,6 +669,7 @@ class _TrainingPageState extends State<TrainingPage> {
   @override
   Widget build(BuildContext context) {
     final canTrain = Platform.isWindows;
+    final trainedModelPath = _fullModelPath ?? _adapterPath;
     return Padding(
       padding: const EdgeInsets.all(16),
       child: Column(
@@ -556,14 +677,16 @@ class _TrainingPageState extends State<TrainingPage> {
         children: [
           const Text(
             'Import TXT/Markdown as searchable coding memory or import AI conversation '
-            'exports as training examples. Train a local LoRA adapter from selected '
+            'exports as training examples. Train a local LoRA adapter or an opt-in '
+            'full-weight model copy from selected '
             'examples; model files and training data are not uploaded.',
           ),
           const SizedBox(height: 8),
           const Text(
             'Download a compatible model from Hugging Face, then select its complete '
-            'local folder below. LoRA training creates an adapter for that base model, '
-            'not a new standalone set of model weights.',
+            'local folder below. LoRA keeps the base weights unchanged; full-weight '
+            'training saves a separate complete model folder and can require very '
+            'large amounts of memory and disk space.',
           ),
           Wrap(
             spacing: 8,
@@ -611,6 +734,35 @@ class _TrainingPageState extends State<TrainingPage> {
             spacing: 8,
             runSpacing: 8,
             children: [
+              if (canTrain)
+                SizedBox(
+                  width: 210,
+                  child: DropdownButtonFormField<ModelTrainingMode>(
+                    initialValue: _trainingMode,
+                    decoration: const InputDecoration(
+                      labelText: 'Training method',
+                      isDense: true,
+                    ),
+                    items: const [
+                      DropdownMenuItem(
+                        value: ModelTrainingMode.lora,
+                        child: Text('LoRA adapter'),
+                      ),
+                      DropdownMenuItem(
+                        value: ModelTrainingMode.fullWeights,
+                        child: Text('Full model weights'),
+                      ),
+                    ],
+                    onChanged:
+                        _training || _exporting || widget.runtime.isRunning
+                        ? null
+                        : (mode) {
+                            if (mode != null) {
+                              setState(() => _trainingMode = mode);
+                            }
+                          },
+                  ),
+                ),
               OutlinedButton(
                 onPressed: _training || _exporting ? null : _selectModel,
                 child: Text(
@@ -623,7 +775,7 @@ class _TrainingPageState extends State<TrainingPage> {
                 onPressed: _training || _exporting ? null : _selectOutput,
                 child: Text(
                   _outputRoot == null
-                      ? 'Choose adapter output folder'
+                      ? 'Choose model output folder'
                       : 'Output: ${_outputRoot!.split(Platform.pathSeparator).last}',
                 ),
               ),
@@ -649,6 +801,20 @@ class _TrainingPageState extends State<TrainingPage> {
               ),
             ],
           ),
+          if (canTrain)
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Allow custom Python model code'),
+              subtitle: const Text(
+                'Off by default. Training, inference, and export each require '
+                'separate approval before this code runs as your Windows user.',
+              ),
+              value: _trustCustomModelCode,
+              onChanged: _training || _exporting || _startingRuntime
+                  ? null
+                  : (enabled) =>
+                        setState(() => _trustCustomModelCode = enabled),
+            ),
           const SizedBox(height: 8),
           Row(
             children: [
@@ -729,21 +895,29 @@ class _TrainingPageState extends State<TrainingPage> {
               ),
               if (canTrain)
                 FilledButton(
-                  onPressed: _exporting
+                  onPressed: _exporting ||
+                          _startingRuntime ||
+                          widget.runtime.isRunning
                       ? null
                       : _training
                       ? _cancelTraining
                       : _train,
                   child: Text(
-                    _training ? 'Cancel training' : 'Train LoRA locally',
+                    _training
+                        ? 'Cancel training'
+                        : _trainingMode == ModelTrainingMode.lora
+                        ? 'Train LoRA locally'
+                        : 'Train full weights locally',
                   ),
                 ),
               if (canTrain)
                 OutlinedButton(
                   onPressed: _training ||
                           _exporting ||
-                          _modelPath == null ||
-                          _adapterPath == null ||
+                          _startingRuntime ||
+                          widget.runtime.isRunning ||
+                          !_hasTrainedModel ||
+                          (_adapterPath != null && _modelPath == null) ||
                           _llamaCppPath == null
                       ? null
                       : _exportGguf,
@@ -757,18 +931,21 @@ class _TrainingPageState extends State<TrainingPage> {
                       ? null
                       : widget.runtime.isRunning
                       ? _stopLocalModel
-                      : _selectAdapter,
+                      : _selectTrainedModel,
                   child: Text(
                     widget.runtime.isRunning
                         ? 'Stop local model'
-                        : _adapterPath == null
-                        ? 'Choose trained adapter'
-                        : 'Adapter: ${_adapterPath!.split(Platform.pathSeparator).last}',
+                        : trainedModelPath == null
+                        ? 'Choose trained model'
+                        : 'Model: ${trainedModelPath.split(Platform.pathSeparator).last}',
                   ),
                 ),
               if (canTrain && !widget.runtime.isRunning)
                 OutlinedButton(
-                  onPressed: _startingRuntime || _training || _exporting
+                  onPressed: _startingRuntime ||
+                          _training ||
+                          _exporting ||
+                          !_hasTrainedModel
                       ? null
                       : _startLocalModel,
                   child: Text(

@@ -96,6 +96,8 @@ jobs:
           rsync -a \
             --exclude='.git/' \
             --exclude='.dart_tool/' \
+            --exclude='__pycache__/' \
+            --exclude='*.pyc' \
             --exclude='build/' \
             --exclude='dist/' \
             ./ "$bundle/"
@@ -116,6 +118,8 @@ jobs:
           The complete project source is in this folder. Install Flutter, then run
           scripts/bootstrap_platforms.sh and flutter pub get as described in README.md.
           EOF
+          test -f "$bundle/.gitignore"
+          test -f "$bundle/.github/workflows/flutter.yml"
           (cd dist/full-bundle && zip -qr ../Local-Coding-Agent-Full-Bundle.zip Local-Coding-Agent)
       - name: Publish installers to GitHub Release
         env:
